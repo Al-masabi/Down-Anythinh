@@ -195,28 +195,33 @@ impl eframe::App for AnythinhApp {
         self.collect_finished();
         root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         egui::CentralPanel::default().show(root_ui, |ui| {
-            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            let width = ui.available_width().max(160.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("ANYTHINH")
-                            .size(12.0).strong().color(egui::Color32::from_rgb(45, 212, 191)));
-                        ui.label(egui::RichText::new(ar("مدير التنزيلات"))
-                            .size(25.0).strong().color(egui::Color32::from_rgb(241, 245, 249)));
-                    });
+                    ui.set_width(width - 16.0);
+                    ui.label(egui::RichText::new("ANYTHINH")
+                        .size(11.0).strong().color(egui::Color32::from_rgb(45, 212, 191)));
+                    ui.add_space(3.0);
+                    ui.label(egui::RichText::new(ar("مدير التنزيلات"))
+                        .size(24.0).strong().color(egui::Color32::from_rgb(241, 245, 249)));
                     ui.label(egui::RichText::new(ar("تنزيلاتك، مرتبة وبسيطة"))
                         .color(egui::Color32::from_rgb(166, 180, 199)));
                 });
                 ui.add_space(10.0);
 
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(egui::RichText::new(ar("أضف رابطًا مباشرًا")).size(16.0).strong());
-                    ui.add_space(5.0);
-                    ui.horizontal(|ui| {
+                    ui.set_width(width - 16.0);
+                    ui.label(egui::RichText::new(ar("أضف رابطًا مباشرًا")).size(17.0).strong());
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.url_input)
-                            .hint_text(ar("الصق رابط الملف هنا — https://example.com/file.mp4"))
-                            .desired_width(f32::INFINITY));
-                        if ui.add(egui::Button::new(ar("إضافة وتنزيل"))
-                            .fill(egui::Color32::from_rgb(13, 148, 136))).clicked()
+                            .hint_text("https://example.com/video.mp4")
+                            .desired_width((width - 44.0).max(120.0)));
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_sized([ui.available_width().min(180.0), 40.0],
+                            egui::Button::new(ar("إضافة وتنزيل")).fill(egui::Color32::from_rgb(13, 148, 136))).clicked()
                         {
                             let url = self.url_input.trim().to_owned();
                             if !url.is_empty() {
@@ -226,11 +231,12 @@ impl eframe::App for AnythinhApp {
                                 }
                             }
                         }
-                        if ui.button(ar("فحص الصفحة")).clicked() {
+                        if ui.add_sized([ui.available_width().min(150.0), 40.0],
+                            egui::Button::new(ar("فحص الصفحة"))).clicked()
+                        {
                             let page_url = self.url_input.trim().to_owned();
-                            if page_url.is_empty() {
-                                self.status = "أدخل رابط صفحة أولًا.".into();
-                            } else {
+                            if page_url.is_empty() { self.status = "أدخل رابط صفحة أولًا.".into(); }
+                            else {
                                 self.status = "جارٍ البحث عن وسائط مباشرة في الصفحة…".into();
                                 self.media_candidates.clear();
                                 let sender = self.extract_sender.clone();
@@ -243,37 +249,43 @@ impl eframe::App for AnythinhApp {
                     });
                 });
                 ui.add_space(8.0);
+
                 if !self.media_candidates.is_empty() {
-                    ui.label(egui::RichText::new(ar("مصادر الوسائط التي عُثر عليها")).strong());
-                    let candidates = self.media_candidates.clone();
-                    for candidate in candidates {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(ar(&candidate.title));
-                                ui.small(&candidate.url);
-                                if ui.button(ar("أضف للتنزيل")).clicked() {
-                                    match self.queue.add(&candidate.url) {
-                                        Ok(id) => { self.persist(); self.start(id); }
-                                        Err(error) => self.status = localized_error(&error.to_string()),
-                                    }
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(width - 16.0);
+                        ui.label(egui::RichText::new(ar("مصادر الوسائط التي عُثر عليها")).strong());
+                        let candidates = self.media_candidates.clone();
+                        for candidate in candidates {
+                            ui.separator();
+                            ui.label(ar(&candidate.title));
+                            ui.add(egui::Label::new(egui::RichText::new(&candidate.url).small()).wrap());
+                            if ui.button(ar("أضف للتنزيل")).clicked() {
+                                match self.queue.add(&candidate.url) {
+                                    Ok(id) => { self.persist(); self.start(id); }
+                                    Err(error) => self.status = localized_error(&error.to_string()),
                                 }
-                            });
-                        });
-                    }
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                 }
 
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_width(width - 16.0);
+                    ui.label(egui::RichText::new(ar("إعدادات التنزيل")).strong());
+                    ui.add_space(4.0);
+                    let running = self.queue.entries.iter()
+                        .filter(|entry| entry.state == JobState::Downloading).count();
+                    let mut max = self.queue.preferences.max_concurrent;
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(ar("التنزيلات المتزامنة"));
-                        let running = self.queue.entries.iter()
-                            .filter(|entry| entry.state == JobState::Downloading).count();
-                        let mut max = self.queue.preferences.max_concurrent;
                         if ui.add_enabled(running == 0, egui::Slider::new(&mut max, 1..=10)).changed() {
                             self.queue.set_max_concurrent(max);
                             self.limiter = TransferLimiter::new(max);
                             self.persist();
                         }
+                    });
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button(ar("استئناف المنتظر")).clicked() {
                             let ids: Vec<u64> = self.queue.entries.iter()
                                 .filter(|entry| entry.state == JobState::Queued || entry.state == JobState::Failed)
@@ -285,75 +297,78 @@ impl eframe::App for AnythinhApp {
                             self.persist();
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(ar(&format!("الحفظ في: {}", self.download_dir.display())));
-                        ui.separator();
-                        ui.label(ar(&self.status));
+                    ui.add_space(4.0);
+                    ui.label(ar("مجلد الحفظ"));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(self.download_dir.display().to_string())
+                            .small().color(egui::Color32::from_rgb(148, 163, 184))).wrap());
                     });
+                    ui.label(ar(&self.status));
                 });
                 ui.add_space(10.0);
 
                 let entries = self.queue.entries.clone();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.heading(ar("قائمة التنزيلات"));
                     ui.label(egui::RichText::new(ar(&format!("{} مهمة", entries.len())))
                         .color(egui::Color32::from_rgb(148, 163, 184)));
                 });
                 if entries.is_empty() {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(width - 16.0);
                         ui.vertical_centered(|ui| {
-                            ui.add_space(14.0);
-                            ui.label(egui::RichText::new("↓").size(30.0)
+                            ui.add_space(15.0);
+                            ui.label(egui::RichText::new("↓").size(32.0)
                                 .color(egui::Color32::from_rgb(45, 212, 191)));
-                            ui.label(egui::RichText::new(ar("لا توجد تنزيلات بعد"))
-                                .size(17.0).strong());
+                            ui.label(egui::RichText::new(ar("لا توجد تنزيلات بعد")).size(17.0).strong());
                             ui.label(ar("أضف رابط ملف مباشرًا لتظهر مهامك هنا"));
-                            ui.add_space(14.0);
+                            ui.add_space(15.0);
                         });
                     });
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    for entry in &entries {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(ar(&entry.filename)).strong());
-                                ui.label(match &entry.state {
-                                    JobState::Queued => ar("بالانتظار"),
-                                    JobState::Downloading => ar("جارٍ التنزيل"),
-                                    JobState::Completed => ar("مكتمل"),
-                                    JobState::Failed => ar("فشل"),
-                                });
-                                match &entry.state {
-                                    JobState::Downloading => {
-                                        if !entry.filename.to_ascii_lowercase().ends_with(".m3u8")
-                                            && ui.button(ar("إيقاف مؤقت")).clicked()
-                                        { self.pause_download(entry.id); }
-                                    }
-                                    JobState::Queued | JobState::Failed => {
-                                        if ui.button(ar("تنزيل")).clicked() { self.start(entry.id); }
-                                    }
-                                    JobState::Completed => {}
-                                }
-                                if entry.state != JobState::Downloading && ui.button(ar("حذف")).clicked() {
-                                    let _ = self.queue.remove(entry.id);
-                                    self.persist();
-                                }
+                for entry in &entries {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(width - 16.0);
+                        ui.label(egui::RichText::new(ar(&entry.filename)).strong());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&entry.url).small().wrap());
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(match &entry.state {
+                                JobState::Queued => ar("بالانتظار"),
+                                JobState::Downloading => ar("جارٍ التنزيل"),
+                                JobState::Completed => ar("مكتمل"),
+                                JobState::Failed => ar("فشل"),
                             });
-                            ui.small(&entry.url);
-                            if entry.state == JobState::Downloading {
-                                let fraction = entry.total_bytes.filter(|size| *size > 0)
-                                    .map(|size| (entry.received_bytes as f32 / size as f32).clamp(0.0, 1.0));
-                                ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                                    .text(ar(&format!("{} / {} بايت", entry.received_bytes,
-                                        entry.total_bytes.map(|n| n.to_string()).unwrap_or_else(|| "؟".into())))));
+                            match &entry.state {
+                                JobState::Downloading => {
+                                    if !entry.filename.to_ascii_lowercase().ends_with(".m3u8")
+                                        && ui.button(ar("إيقاف مؤقت")).clicked()
+                                    { self.pause_download(entry.id); }
+                                }
+                                JobState::Queued | JobState::Failed => {
+                                    if ui.button(ar("تنزيل")).clicked() { self.start(entry.id); }
+                                }
+                                JobState::Completed => {}
                             }
-                            if let Some(error) = &entry.error {
-                                ui.colored_label(egui::Color32::LIGHT_RED, ar(error));
+                            if entry.state != JobState::Downloading && ui.button(ar("حذف")).clicked() {
+                                let _ = self.queue.remove(entry.id);
+                                self.persist();
                             }
                         });
-                        ui.add_space(5.0);
-                    }
-                });
+                        if entry.state == JobState::Downloading {
+                            let fraction = entry.total_bytes.filter(|size| *size > 0)
+                                .map(|size| (entry.received_bytes as f32 / size as f32).clamp(0.0, 1.0));
+                            ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                                .text(format!("{} / {} bytes", entry.received_bytes,
+                                    entry.total_bytes.map(|n| n.to_string()).unwrap_or_else(|| "?".into()))));
+                        }
+                        if let Some(error) = &entry.error {
+                            ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        }
+                    });
+                    ui.add_space(5.0);
+                }
             });
         });
     }
