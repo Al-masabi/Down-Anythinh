@@ -72,8 +72,11 @@ pub struct AnythinhApp {
     extraction_in_progress: bool,
     #[cfg(target_os = "android")]
     android_app: Option<winit::platform::android::activity::AndroidApp>,
+    #[cfg(target_os = "android")]
     saf_receiver: Receiver<String>,
+    #[cfg(target_os = "android")]
     saf_sender: Sender<String>,
+    #[cfg(target_os = "android")]
     selected_saf_uri: Option<String>,
 }
 
