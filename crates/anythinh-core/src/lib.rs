@@ -101,7 +101,11 @@ pub async fn download_direct(
     let mut filename = destination.file_name().and_then(|s| s.to_str()).map(str::to_owned)
         .unwrap_or(filename_from_url(raw_url)?);
     let partial = partial_path(&destination);
-    let client = reqwest::Client::builder().user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION"))).build()?;
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?;
     let existing = tokio::fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
     let mut request = client.get(parsed.clone());
     if existing > 0 { request = request.header(reqwest::header::RANGE, format!("bytes={existing}-")); }

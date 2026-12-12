@@ -36,6 +36,8 @@ pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, Extrac
     let page = parse_page_url(raw_url)?;
     let response = reqwest::Client::builder()
         .user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()?
         .get(page.clone())

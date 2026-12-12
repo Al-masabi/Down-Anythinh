@@ -113,7 +113,11 @@ pub async fn download_hls(
     if !matches!(source.scheme(), "http" | "https") || source.host_str().is_none() {
         return Err(DownloadError::InvalidUrl.into());
     }
-    let client = reqwest::Client::builder().user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION"))).build()?;
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?;
     let (media_url, playlist) = resolve_media_playlist(&client, source).await?;
     if !playlist.ended { return Err(HlsError::LivePlaylist); }
     if playlist.segments.is_empty() { return Err(HlsError::InvalidPlaylist); }
