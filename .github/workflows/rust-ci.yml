@@ -25,7 +25,15 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
       - name: Run unit tests
-        run: cargo test --workspace --all-targets
+        shell: bash
+        run: |
+          set +e
+          cargo test --workspace --all-targets 2>&1 | tee /tmp/anythinh-test.log
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            { echo '### Cargo test failure details'; echo '```text'; cat /tmp/anythinh-test.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Check Android ARM64 app compilation
