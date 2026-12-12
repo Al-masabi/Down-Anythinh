@@ -162,33 +162,45 @@ impl AnythinhApp {
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
         let task = self.runtime.spawn(async move {
-            let result = async {
+            let is_hls = filename.to_ascii_lowercase().contains(".m3u8");
+            let outcome: Result<(DownloadJob, PathBuf), String> = async {
                 let _permit = limiter.acquire().await.map_err(|error| error.to_string())?;
                 tokio::fs::create_dir_all(&directory).await.map_err(|error| error.to_string())?;
-                let output_name = if filename.to_ascii_lowercase().ends_with(".m3u8") {
+                let output_name = if is_hls {
                     format!("{}.ts", std::path::Path::new(&filename).file_stem().and_then(|name| name.to_str()).unwrap_or("video"))
                 } else { filename.clone() };
                 let destination = unique_destination(&directory, &output_name).await;
-                if filename.to_ascii_lowercase().ends_with(".m3u8") {
-                    download_hls(&url, destination, progress).await.map_err(|error| error.to_string())
+                let job = if is_hls {
+                    download_hls(&url, destination.clone(), progress).await.map_err(|error| error.to_string())?
                 } else {
-                    download_direct(&url, destination, progress).await.map_err(|error| error.to_string())
-                }
+                    download_direct(&url, destination.clone(), progress).await.map_err(|error| error.to_string())?
+                };
+                Ok((job, destination))
             }.await;
             #[cfg(target_os = "android")]
             let result = {
-                match (result, saf_uri.as_deref(), android_app.as_ref()) {
-                    (Ok(job), Some(tree_uri), Some(app)) => {
-                        let path = copy_directory.join(&job.filename);
+                match (outcome, saf_uri.as_deref(), android_app.as_ref()) {
+                    (Ok((job, downloaded_path)), Some(tree_uri), Some(app)) => {
+                        // HLS may replace the destination extension when it contains an init map.
+                        // Direct downloads keep their destination path even when Content-Disposition
+                        // supplies a different display filename.
+                        let path = if is_hls {
+                            copy_directory.join(&job.filename)
+                        } else {
+                            downloaded_path
+                        };
                         match copy_android_file_to_tree(app, tree_uri, &path, &job.filename) {
                             Ok(true) => { let _ = std::fs::remove_file(path); Ok(job) }
                             Ok(false) => Err("تعذر نسخ الملف إلى المجلد المختار؛ بقيت النسخة في مجلد التطبيق.".into()),
                             Err(error) => Err(format!("فشل حفظ النسخة في المجلد المختار: {error}")),
                         }
                     }
-                    (result, _, _) => result,
+                    (Ok((job, _)), _, _) => Ok(job),
+                    (Err(error), _, _) => Err(error),
                 }
             };
+            #[cfg(not(target_os = "android"))]
+            let result = outcome.map(|(job, _)| job);
             let _ = sender.send(Finished { id, result });
         });
         self.tasks.insert(id, task);
