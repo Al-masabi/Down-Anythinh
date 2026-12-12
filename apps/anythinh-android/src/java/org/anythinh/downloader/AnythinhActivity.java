@@ -12,7 +12,24 @@ import java.net.URLConnection;
 /** Thin Android bridge; download and application logic remains in Rust. */
 public final class AnythinhActivity extends NativeActivity {
     private static final int REQUEST_DIRECTORY = 8241;
-    private native void nativeOnSafDirectorySelected(String uri);
+    private native void nativeOnSafDirectorySelected(String uri, boolean permissionPersisted);
+
+    public boolean releaseDirectoryPermission(String treeUri) {
+        try {
+            Uri selected = Uri.parse(treeUri);
+            for (android.content.UriPermission permission : getContentResolver().getPersistedUriPermissions()) {
+                if (selected.equals(permission.getUri())) {
+                    int flags = 0;
+                    if (permission.isReadPermission()) flags |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                    if (permission.isWritePermission()) flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                    if (flags != 0) getContentResolver().releasePersistableUriPermission(selected, flags);
+                }
+            }
+            return true;
+        } catch (SecurityException error) {
+            return false;
+        }
+    }
 
     public boolean copyFileToTree(String treeUri, String sourcePath, String displayName) {
         try {
@@ -53,12 +70,14 @@ public final class AnythinhActivity extends NativeActivity {
         if (tree == null) return;
         int permissions = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        try {
-            getContentResolver().takePersistableUriPermission(tree, permissions);
-        } catch (SecurityException ignored) {
-            // A transient grant can still be reported to Rust; persistence failure is
-            // shown to the user there rather than crashing the activity.
+        boolean persisted = (permissions & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
+        if (persisted) {
+            try {
+                getContentResolver().takePersistableUriPermission(tree, permissions);
+            } catch (SecurityException error) {
+                persisted = false;
+            }
         }
-        nativeOnSafDirectorySelected(tree.toString());
+        nativeOnSafDirectorySelected(tree.toString(), persisted);
     }
 }

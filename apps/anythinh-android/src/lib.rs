@@ -3,7 +3,7 @@ use eframe::egui;
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}, time::Instant};
 
 #[cfg(target_os = "android")]
-static SAF_CALLBACK: std::sync::OnceLock<std::sync::Mutex<Option<Sender<String>>>> = std::sync::OnceLock::new();
+static SAF_CALLBACK: std::sync::OnceLock<std::sync::Mutex<Option<Sender<(String, bool)>>>> = std::sync::OnceLock::new();
 use tokio::{runtime::Runtime, task::JoinHandle};
 
 mod arabic;
@@ -85,9 +85,9 @@ pub struct AnythinhApp {
     #[cfg(target_os = "android")]
     android_app: Option<winit::platform::android::activity::AndroidApp>,
     #[cfg(target_os = "android")]
-    saf_receiver: Receiver<String>,
+    saf_receiver: Receiver<(String, bool)>,
     #[cfg(target_os = "android")]
-    saf_sender: Sender<String>,
+    saf_sender: Sender<(String, bool)>,
     #[cfg(target_os = "android")]
     selected_saf_uri: Option<String>,
 }
@@ -269,11 +269,15 @@ impl AnythinhApp {
 
     fn collect_finished(&mut self) {
         #[cfg(target_os = "android")]
-        while let Ok(uri) = self.saf_receiver.try_recv() {
-            self.selected_saf_uri = Some(uri.clone());
-            self.queue.preferences.default_directory = Some(uri);
-            self.status = "تم اختيار المجلد؛ ستُنسخ الملفات المكتملة إليه بعد التنزيل.".into();
-            self.persist();
+        while let Ok((uri, permission_persisted)) = self.saf_receiver.try_recv() {
+            if permission_persisted {
+                self.selected_saf_uri = Some(uri.clone());
+                self.queue.preferences.default_directory = Some(uri);
+                self.status = "تم حفظ إذن المجلد؛ ستُنسخ الملفات المكتملة إليه بعد التنزيل.".into();
+                self.persist();
+            } else {
+                self.status = "لم يستطع Android حفظ إذن الوصول للمجلد؛ لم يتم تغيير مجلد التنزيل.".into();
+            }
         }
         while let Ok(result) = self.extract_receiver.try_recv() {
             self.extraction_in_progress = false;
@@ -498,9 +502,25 @@ impl eframe::App for AnythinhApp {
                         }
                     }
                     #[cfg(target_os = "android")]
-                    if let Some(uri) = &self.selected_saf_uri {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("المجلد المختار: {uri}")).small()).wrap());
+                    if let Some(uri) = self.selected_saf_uri.clone() {
+                        ui.label(ar("مجلد الحفظ العام محفوظ ومتاح."));
+                        if ui.add_enabled(running == 0, egui::Button::new(ar("إلغاء استخدام المجلد العام"))).clicked() {
+                            match self.android_app.as_ref().map(|app| release_android_directory_permission(app, &uri)) {
+                                Some(Ok(true)) => {
+                                    self.selected_saf_uri = None;
+                                    self.queue.preferences.default_directory = None;
+                                    self.status = "تم إلغاء إذن المجلد العام؛ سيُستخدم مجلد التطبيق للتنزيلات الجديدة.".into();
+                                    self.persist();
+                                }
+                                Some(Ok(false)) => self.status = "تعذر إلغاء إذن المجلد من Android.".into(),
+                                Some(Err(error)) => self.status = format!("تعذر إلغاء إذن المجلد: {error}"),
+                                None => self.status = "خدمة Android غير متاحة.".into(),
+                            }
+                        }
+                    } else {
+                        ui.label(ar("الحفظ في مجلد التطبيق الخاص حاليًا."));
                     }
+                    #[cfg(not(target_os = "android"))]
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(self.download_dir.display().to_string())
                             .small().color(egui::Color32::from_rgb(148, 163, 184))).wrap());
@@ -724,6 +744,24 @@ fn open_android_directory_picker(
 }
 
 #[cfg(target_os = "android")]
+fn release_android_directory_permission(
+    app: &winit::platform::android::activity::AndroidApp,
+    tree_uri: &str,
+) -> Result<bool, String> {
+    use jni::{objects::{JObject, JValue}, JavaVM};
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let global = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let activity_result = env.new_local_ref(&global);
+    std::mem::forget(global);
+    let activity = activity_result.map_err(|e| e.to_string())?;
+    let tree = env.new_string(tree_uri).map_err(|e| e.to_string())?;
+    env.call_method(&activity, "releaseDirectoryPermission", "(Ljava/lang/String;)Z",
+        &[JValue::Object(&tree)])
+        .map_err(|e| e.to_string())?.z().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
 fn copy_android_file_to_tree(
     app: &winit::platform::android::activity::AndroidApp,
     tree_uri: &str,
@@ -782,11 +820,16 @@ pub extern "system" fn Java_org_anythinh_downloader_AnythinhActivity_nativeOnSaf
     mut env: jni::JNIEnv<'_>,
     _activity: jni::objects::JObject<'_>,
     uri: jni::objects::JString<'_>,
+    persisted: jni::sys::jboolean,
 ) {
     let uri = env.get_string(&uri).map(|value| value.into());
     if let Ok(uri) = uri {
         if let Some(callback) = SAF_CALLBACK.get() {
-            if let Ok(sender) = callback.lock() { if let Some(sender) = sender.as_ref() { let _ = sender.send(uri); } }
+            if let Ok(sender) = callback.lock() {
+                if let Some(sender) = sender.as_ref() {
+                    let _ = sender.send((uri, persisted != 0));
+                }
+            }
         }
     }
 }
