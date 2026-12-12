@@ -20,13 +20,18 @@ pub enum ExtractError {
     HttpStatus(reqwest::StatusCode),
 }
 
-/// Discover explicit video/audio sources and common Open Graph media metadata.
-/// Returns deduplicated absolute URLs, with relative links resolved against page URL.
-pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, ExtractError> {
+fn parse_page_url(raw_url: &str) -> Result<Url, ExtractError> {
     let page = Url::parse(raw_url).map_err(|_| ExtractError::InvalidUrl)?;
     if !matches!(page.scheme(), "http" | "https") || page.host_str().is_none() {
         return Err(ExtractError::InvalidUrl);
     }
+    Ok(page)
+}
+
+/// Discover explicit video/audio sources and common Open Graph media metadata.
+/// Returns deduplicated absolute URLs, with relative links resolved against page URL.
+pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, ExtractError> {
+    let page = parse_page_url(raw_url)?;
     let response = reqwest::Client::builder()
         .user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -59,6 +64,7 @@ mod tests {
     use super::*;
     #[test]
     fn accepts_only_http_pages() {
-        assert!(matches!(Url::parse("file:///tmp/a").map_err(|_| ExtractError::InvalidUrl), Err(ExtractError::InvalidUrl)));
+        assert!(matches!(parse_page_url("file:///tmp/a"), Err(ExtractError::InvalidUrl)));
+        assert!(parse_page_url("https://example.test/video").is_ok());
     }
 }
