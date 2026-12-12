@@ -84,9 +84,15 @@ async fn fetch_playlist(client: &reqwest::Client, url: &Url) -> Result<String, H
     if response.content_length().is_some_and(|length| length > MAX_PLAYLIST_BYTES) {
         return Err(HlsError::PlaylistTooLarge);
     }
-    let bytes = response.bytes().await?;
-    if bytes.len() as u64 > MAX_PLAYLIST_BYTES { return Err(HlsError::PlaylistTooLarge); }
-    String::from_utf8(bytes.to_vec()).map_err(|_| HlsError::InvalidPlaylist)
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) as u64 > MAX_PLAYLIST_BYTES {
+            return Err(HlsError::PlaylistTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| HlsError::InvalidPlaylist)
 }
 
 async fn resolve_media_playlist(client: &reqwest::Client, mut url: Url) -> Result<(Url, ParsedPlaylist), HlsError> {
