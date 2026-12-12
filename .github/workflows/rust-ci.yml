@@ -32,6 +32,7 @@ jobs:
           result=${PIPESTATUS[0]}
           if [ "$result" -ne 0 ]; then
             { echo '### Cargo test failure details'; echo '```text'; cat /tmp/anythinh-test.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            grep -E '(^error(\[E[0-9]+\])?:|^ *--> |^  = note:|^failed to)' /tmp/anythinh-test.log | tail -n 30 | while IFS= read -r line; do echo "::error::$line"; done
           fi
           exit "$result"
       - name: Run Clippy
