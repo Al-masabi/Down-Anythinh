@@ -104,6 +104,12 @@ impl DownloadQueue {
         entry.error = None;
         Ok(())
     }
+    pub fn mark_queued(&mut self, id: u64) -> Result<(), QueueError> {
+        let entry = self.get_mut(id)?;
+        if entry.state != JobState::Downloading { return Err(QueueError::InvalidTransition); }
+        entry.state = JobState::Queued;
+        Ok(())
+    }
     pub fn update_progress(&mut self, id: u64, received: u64, total: Option<u64>) -> Result<(), QueueError> {
         let entry = self.get_mut(id)?;
         if entry.state != JobState::Downloading { return Err(QueueError::InvalidTransition); }
@@ -167,6 +173,8 @@ mod tests {
         let mut queue = DownloadQueue::default();
         let id = queue.add("https://example.test/movie.mp4").unwrap();
         assert!(queue.mark_completed(id, 20, Some(20)).is_err());
+        queue.mark_downloading(id).unwrap();
+        queue.mark_queued(id).unwrap();
         queue.mark_downloading(id).unwrap();
         queue.mark_completed(id, 20, Some(20)).unwrap();
         assert_eq!(queue.entries[0].state, JobState::Completed);

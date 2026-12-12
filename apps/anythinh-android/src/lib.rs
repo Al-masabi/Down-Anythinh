@@ -1,7 +1,7 @@
 use anythinh_core::{download_direct, DownloadJob, DownloadQueue, JobState, TransferLimiter};
 use eframe::egui;
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, task::JoinHandle};
 
 struct Finished { id: u64, result: Result<DownloadJob, String> }
 
@@ -15,6 +15,7 @@ pub struct AnythinhApp {
     receiver: Receiver<Finished>,
     sender: Sender<Finished>,
     progress: HashMap<u64, Arc<AtomicU64>>,
+    tasks: HashMap<u64, JoinHandle<()>>,
     limiter: TransferLimiter,
 }
 
@@ -30,7 +31,7 @@ impl AnythinhApp {
         let max = queue.preferences.max_concurrent;
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
-            progress: HashMap::new(), limiter: TransferLimiter::new(max) }
+            progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max) }
     }
 
     fn persist(&mut self) {
@@ -53,7 +54,7 @@ impl AnythinhApp {
         let url = entry.url;
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
-        self.runtime.spawn(async move {
+        let task = self.runtime.spawn(async move {
             let result = async {
                 let _permit = limiter.acquire().await.map_err(|error| error.to_string())?;
                 tokio::fs::create_dir_all(&directory).await.map_err(|error| error.to_string())?;
@@ -62,12 +63,23 @@ impl AnythinhApp {
             }.await;
             let _ = sender.send(Finished { id, result });
         });
+        self.tasks.insert(id, task);
         self.status = "بدأ التنزيل".into();
         self.persist();
     }
 
+    fn pause_download(&mut self, id: u64) {
+        if let Some(task) = self.tasks.remove(&id) { task.abort(); }
+        self.progress.remove(&id);
+        if self.queue.mark_queued(id).is_ok() {
+            self.status = "أُوقف التنزيل مؤقتًا؛ يمكن استئنافه لاحقًا".into();
+            self.persist();
+        }
+    }
+
     fn collect_finished(&mut self) {
         while let Ok(finished) = self.receiver.try_recv() {
+            self.tasks.remove(&finished.id);
             self.progress.remove(&finished.id);
             match finished.result {
                 Ok(job) => {
@@ -135,8 +147,9 @@ impl eframe::App for AnythinhApp {
                 ui.label(format!("الحفظ في: {}", self.download_dir.display()));
                 ui.label(&self.status);
                 ui.separator();
+                let entries = self.queue.entries.clone();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for entry in &self.queue.entries {
+                    for entry in &entries {
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(&entry.filename);
@@ -146,6 +159,15 @@ impl eframe::App for AnythinhApp {
                                     JobState::Completed => "مكتمل",
                                     JobState::Failed => "فشل",
                                 });
+                                match &entry.state {
+                                    JobState::Downloading => {
+                                        if ui.button("إيقاف مؤقت").clicked() { self.pause_download(entry.id); }
+                                    }
+                                    JobState::Queued | JobState::Failed => {
+                                        if ui.button("تنزيل").clicked() { self.start(entry.id); }
+                                    }
+                                    JobState::Completed => {}
+                                }
                             });
                             ui.small(&entry.url);
                             if entry.state == JobState::Downloading {
