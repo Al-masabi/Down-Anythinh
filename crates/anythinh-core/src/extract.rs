@@ -61,7 +61,7 @@ pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, Extrac
 fn candidates_from_html(final_page: &Url, body: &str) -> Vec<MediaCandidate> {
     let media = Regex::new(r#"(?is)<(?:video|audio|source)\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']|<(?:meta|link)\b[^>]*(?:property|name|rel)\s*=\s*[\"'](?:og:video(?::url)?|og:audio(?::url)?|twitter:player:stream|video_src)[\"'][^>]*(?:content|href)\s*=\s*[\"']([^\"']+)[\"']|<(?:meta|link)\b[^>]*(?:content|href)\s*=\s*[\"']([^\"']+)[\"'][^>]*(?:property|name|rel)\s*=\s*[\"'](?:og:video(?::url)?|og:audio(?::url)?|twitter:player:stream|video_src)[\"']|<a\b[^>]*\bhref\s*=\s*[\"']([^\"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|aac|ogg|opus|m3u8)(?:\?[^\"']*)?)[\"']"#).expect("static media-discovery regex");
     let mut found = Vec::new();
-    for captures in media.captures_iter(&body) {
+    for captures in media.captures_iter(body) {
         let raw = (1..=4).find_map(|i| captures.get(i)).or_else(|| captures.get(5));
         let Some(raw) = raw else { continue };
         let raw = raw.as_str().trim();
