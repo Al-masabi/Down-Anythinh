@@ -153,12 +153,15 @@ impl AnythinhApp {
         let limiter = self.limiter.clone();
         let directory = self.download_dir.clone();
         let url = entry.url;
+        #[cfg(target_os = "android")]
         let output_path = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        #[cfg(target_os = "android")]
         let output_path_task = output_path.clone();
         #[cfg(target_os = "android")]
         let saf_uri = self.selected_saf_uri.clone();
         #[cfg(target_os = "android")]
         let android_app = self.android_app.clone();
+        #[cfg(target_os = "android")]
         let is_hls = url.to_ascii_lowercase().ends_with(".m3u8");
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
@@ -170,6 +173,7 @@ impl AnythinhApp {
                     format!("{}.ts", std::path::Path::new(&filename).file_stem().and_then(|name| name.to_str()).unwrap_or("video"))
                 } else { filename.clone() };
                 let destination = unique_destination(&directory, &output_name).await;
+                #[cfg(target_os = "android")]
                 *output_path_task.lock().unwrap() = Some(destination.clone());
                 if filename.to_ascii_lowercase().ends_with(".m3u8") {
                     download_hls(&url, destination, progress).await.map_err(|error| error.to_string())
