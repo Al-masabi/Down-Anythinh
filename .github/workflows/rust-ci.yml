@@ -22,6 +22,13 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK for Rust C dependencies
+        run: |
+          sdkmanager --install "ndk;29.0.14206865"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" >> "$GITHUB_ENV"
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
       - name: Run unit tests
