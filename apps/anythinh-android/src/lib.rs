@@ -92,10 +92,10 @@ impl AnythinhApp {
 }
 
 impl eframe::App for AnythinhApp {
-    fn ui(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect_finished();
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        egui::CentralPanel::default().show(ctx, |ui| {
+        root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        egui::CentralPanel::default().show(root_ui, |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
                 ui.heading("Any thinh");
                 ui.label("مدير تنزيلات Rust — روابط الملفات المباشرة");
