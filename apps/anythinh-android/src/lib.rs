@@ -63,6 +63,7 @@ enum DownloadFilter { All, Active, Completed, Failed }
 pub struct AnythinhApp {
     active_tab: AppTab,
     download_filter: DownloadFilter,
+    download_query: String,
     runtime: Runtime,
     queue: DownloadQueue,
     queue_file: PathBuf,
@@ -128,7 +129,7 @@ impl AnythinhApp {
         {
             *SAF_CALLBACK.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = Some(saf_sender.clone());
         }
-        Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home, download_filter: DownloadFilter::All,
+        Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home, download_filter: DownloadFilter::All, download_query: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
             progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
             media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
@@ -451,11 +452,13 @@ impl eframe::App for AnythinhApp {
                             .map(|entry| entry.id).collect();
                         for id in ids { self.start(id); }
                     }
-                    if ui.button(ar("مسح المكتمل")).clicked() {
+                    if ui.button(ar("إزالة المكتمل من القائمة")).clicked() {
                         self.queue.entries.retain(|entry| entry.state != JobState::Completed);
                         self.persist();
                     }
                 });
+                ui.label(egui::RichText::new(ar("إزالة العنصر لا تحذف الملف الذي سبق تنزيله.")).small()
+                    .color(egui::Color32::from_rgb(148, 163, 184)));
                 let entries = self.queue.entries.clone();
                 let active_count = entries.iter().filter(|entry| matches!(&entry.state, JobState::Queued | JobState::Downloading)).count();
                 let completed_count = entries.iter().filter(|entry| entry.state == JobState::Completed).count();
@@ -466,11 +469,21 @@ impl eframe::App for AnythinhApp {
                     ui.selectable_value(&mut self.download_filter, DownloadFilter::Completed, ar(&format!("المكتملة ({completed_count})")));
                     ui.selectable_value(&mut self.download_filter, DownloadFilter::Failed, ar(&format!("الفاشلة ({failed_count})")));
                 });
-                let visible: Vec<_> = entries.iter().filter(|entry| match self.download_filter {
-                    DownloadFilter::All => true,
-                    DownloadFilter::Active => matches!(&entry.state, JobState::Queued | JobState::Downloading),
-                    DownloadFilter::Completed => entry.state == JobState::Completed,
-                    DownloadFilter::Failed => entry.state == JobState::Failed,
+                ui.add(egui::TextEdit::singleline(&mut self.download_query)
+                    .hint_text(ar("ابحث بالاسم أو الرابط…"))
+                    .desired_width((width - 24.0).max(120.0)));
+                let query = self.download_query.trim().to_lowercase();
+                let visible: Vec<_> = entries.iter().filter(|entry| {
+                    let in_state = match self.download_filter {
+                        DownloadFilter::All => true,
+                        DownloadFilter::Active => matches!(&entry.state, JobState::Queued | JobState::Downloading),
+                        DownloadFilter::Completed => entry.state == JobState::Completed,
+                        DownloadFilter::Failed => entry.state == JobState::Failed,
+                    };
+                    let in_search = query.is_empty()
+                        || entry.filename.to_lowercase().contains(&query)
+                        || entry.url.to_lowercase().contains(&query);
+                    in_state && in_search
                 }).collect();
                 ui.horizontal_wrapped(|ui| {
                     ui.heading(ar("قائمة التنزيلات"));
@@ -517,7 +530,7 @@ impl eframe::App for AnythinhApp {
                                 }
                                 JobState::Completed => {}
                             }
-                            if entry.state != JobState::Downloading && ui.button(ar("حذف")).clicked() {
+                            if entry.state != JobState::Downloading && ui.button(ar("إزالة من القائمة")).clicked() {
                                 let _ = self.queue.remove(entry.id);
                                 self.persist();
                             }
@@ -531,6 +544,8 @@ impl eframe::App for AnythinhApp {
                                     Some(total) => format!("{} / {}", format_bytes(entry.received_bytes), format_bytes(total)),
                                     None => format!("تم تنزيل {}", format_bytes(entry.received_bytes)),
                                 }));
+                        } else if entry.state == JobState::Completed {
+                            ui.label(ar(&format!("الحجم: {}", format_bytes(entry.received_bytes))));
                         }
                         if let Some(error) = &entry.error {
                             ui.colored_label(egui::Color32::LIGHT_RED, error);
