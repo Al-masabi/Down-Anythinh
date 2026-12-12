@@ -218,8 +218,11 @@ impl eframe::App for AnythinhApp {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.url_input)
                             .hint_text("https://example.com/video.mp4")
-                            .desired_width((width - 44.0).max(120.0)));
+                            .desired_width((width - 44.0).max(120.0))
+                            .margin(egui::Margin::symmetric(12, 10)));
                     });
+                    ui.label(egui::RichText::new(ar("اضغط للكتابة، أو اضغط مطولًا للصق رابطًا"))
+                        .small().color(egui::Color32::from_rgb(148, 163, 184)));
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_sized([ui.available_width().min(180.0), 40.0],

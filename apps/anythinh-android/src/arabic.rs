@@ -59,9 +59,29 @@ fn is_transparent_mark(ch: char) -> bool {
 pub fn shape_arabic(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut output = String::with_capacity(text.len());
-    for (index, ch) in chars.iter().copied().enumerate() {
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\u{0644}' && index + 1 < chars.len() {
+            let alef_ligature = match chars[index + 1] {
+                '\u{0622}' => Some((0xfefb, 0xfefc)),
+                '\u{0623}' => Some((0xfef7, 0xfef8)),
+                '\u{0625}' => Some((0xfef9, 0xfefa)),
+                '\u{0627}' => Some((0xfefb, 0xfefc)),
+                _ => None,
+            };
+            if let Some((isolated, final_form)) = alef_ligature {
+                let previous = chars[..index].iter().rev().copied().find(|c| !is_transparent_mark(*c));
+                let connected_to_previous = previous.and_then(forms)
+                    .is_some_and(|(_, _, next_connects)| next_connects);
+                output.push(char::from_u32(if connected_to_previous { final_form } else { isolated }).unwrap_or(ch));
+                index += 2;
+                continue;
+            }
+        }
         let Some((glyph_forms, joins_prev, joins_next)) = forms(ch) else {
             output.push(ch);
+            index += 1;
             continue;
         };
         let previous = chars[..index].iter().rev().copied().find(|c| !is_transparent_mark(*c));
@@ -75,6 +95,7 @@ pub fn shape_arabic(text: &str) -> String {
             (false, false) => 0,
         };
         output.push(char::from_u32(glyph_forms[form_index]).unwrap_or(ch));
+        index += 1;
     }
     output
 }
@@ -84,7 +105,7 @@ mod tests {
     use super::shape_arabic;
     #[test]
     fn joins_arabic_letters_contextually() {
-        assert_eq!(shape_arabic("سلام"), "\u{feb3}\u{fede}\u{fe8e}\u{fee1}");
+        assert_eq!(shape_arabic("سلام"), "\u{feb3}\u{fefc}\u{fee1}");
     }
     #[test]
     fn preserves_latin_and_numbers() {
