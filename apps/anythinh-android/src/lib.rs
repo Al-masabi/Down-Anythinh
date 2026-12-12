@@ -21,11 +21,14 @@ pub struct AnythinhApp {
 
 impl AnythinhApp {
     pub fn new() -> Self {
-        let runtime = Runtime::new().expect("Tokio runtime could not be initialized");
         let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let app_dir = base.join(".anythinh");
+        Self::with_directories(base.clone(), base.join("Downloads"))
+    }
+
+    fn with_directories(app_data_dir: PathBuf, download_dir: PathBuf) -> Self {
+        let runtime = Runtime::new().expect("Tokio runtime could not be initialized");
+        let app_dir = app_data_dir.join(".anythinh");
         let queue_file = app_dir.join("queue.json");
-        let download_dir = base.join("Downloads");
         let queue = runtime.block_on(DownloadQueue::load(&queue_file)).unwrap_or_default();
         let (sender, receiver) = mpsc::channel();
         let max = queue.preferences.max_concurrent;
@@ -232,8 +235,11 @@ async fn unique_destination(directory: &std::path::Path, filename: &str) -> Path
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    let internal = app.internal_data_path().unwrap_or_else(std::env::temp_dir);
+    let downloads = app.external_data_path().unwrap_or_else(|| internal.clone()).join("Downloads");
+    let app_data = internal;
     let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-    eframe::run_native("Anythinh", options, Box::new(|_| Ok(Box::new(AnythinhApp::new()))))
+    eframe::run_native("Anythinh", options, Box::new(move |_| Ok(Box::new(AnythinhApp::with_directories(app_data, downloads)))))
         .expect("Anythinh Android UI failed");
 }
 
