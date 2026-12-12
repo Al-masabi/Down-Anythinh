@@ -1,4 +1,4 @@
-use anythinh_core::{discover_media, download_direct, download_hls, DownloadJob, DownloadQueue, JobState, MediaCandidate, TransferLimiter};
+use anythinh_core::{discover_media, discover_playlist, download_direct, download_hls, DownloadJob, DownloadQueue, JobState, MediaCandidate, TransferLimiter};
 use eframe::egui;
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -269,12 +269,19 @@ impl eframe::App for AnythinhApp {
                             let page_url = self.url_input.trim().to_owned();
                             if page_url.is_empty() { self.status = "أدخل رابط صفحة أولًا.".into(); }
                             else {
-                                self.status = "جارٍ البحث عن وسائط مباشرة في الصفحة…".into();
+                                self.status = "جارٍ فحص الصفحة أو قائمة الروابط…".into();
                                 self.extraction_in_progress = true;
                                 self.media_candidates.clear();
                                 let sender = self.extract_sender.clone();
                                 self.runtime.spawn(async move {
-                                    let result = discover_media(&page_url).await.map_err(|e| e.to_string());
+                                    let page_path = page_url.split('?').next().unwrap_or(&page_url).to_ascii_lowercase();
+                                    let is_link_playlist = [".m3u", ".pls", ".xspf"].iter()
+                                        .any(|ext| page_path.ends_with(ext));
+                                    let result = if is_link_playlist {
+                                        discover_playlist(&page_url).await.map_err(|e| e.to_string())
+                                    } else {
+                                        discover_media(&page_url).await.map_err(|e| e.to_string())
+                                    };
                                     let _ = sender.send(result);
                                 });
                             }
@@ -288,6 +295,14 @@ impl eframe::App for AnythinhApp {
                         ui.set_width(width - 16.0);
                         ui.label(egui::RichText::new(ar("مصادر الوسائط التي عُثر عليها")).strong());
                         let candidates = self.media_candidates.clone();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(ar(&format!("{} عنصرًا", candidates.len())));
+                            if ui.button(ar("إضافة الكل إلى التنزيلات")).clicked() {
+                                let ids: Vec<u64> = candidates.iter().filter_map(|candidate| self.queue.add(&candidate.url).ok()).collect();
+                                self.persist();
+                                for id in ids { self.start(id); }
+                            }
+                        });
                         for candidate in candidates {
                             ui.separator();
                             ui.label(ar(&candidate.title));

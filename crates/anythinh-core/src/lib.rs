@@ -13,7 +13,9 @@ use url::Url;
 
 pub mod extract;
 pub mod hls;
+pub mod playlist;
 pub mod queue;
+pub use playlist::{discover_playlist, parse_link_playlist, PlaylistError};
 pub use extract::{discover_media, ExtractError, MediaCandidate};
 pub use hls::{download_hls, HlsError};
 pub use queue::{DownloadQueue, Preferences, QueueEntry, QueueError, TransferLimiter};
