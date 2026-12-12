@@ -74,6 +74,7 @@ pub struct AnythinhApp {
     sender: Sender<Finished>,
     progress: HashMap<u64, Arc<AtomicU64>>,
     tasks: HashMap<u64, JoinHandle<()>>,
+    active_paths: HashMap<u64, Arc<std::sync::Mutex<Option<PathBuf>>>>,
     limiter: TransferLimiter,
     media_candidates: Vec<MediaCandidate>,
     extract_receiver: Receiver<Result<Vec<MediaCandidate>, String>>,
@@ -131,7 +132,7 @@ impl AnythinhApp {
         }
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home, download_filter: DownloadFilter::All, download_query: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
-            progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
+            progress: HashMap::new(), tasks: HashMap::new(), active_paths: HashMap::new(), limiter: TransferLimiter::new(max),
             media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
             #[cfg(target_os = "android")]
             android_app: None,
@@ -170,6 +171,11 @@ impl AnythinhApp {
         let android_app = self.android_app.clone();
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
+        let previous_path = self.active_paths.get(&id)
+            .and_then(|path| path.lock().ok().and_then(|guard| guard.clone()));
+        let path_tracker = Arc::new(std::sync::Mutex::new(previous_path));
+        let task_path_tracker = path_tracker.clone();
+        self.active_paths.insert(id, path_tracker);
         let task = self.runtime.spawn(async move {
             let is_hls = filename.to_ascii_lowercase().contains(".m3u8");
             let outcome: Result<(DownloadJob, PathBuf), String> = async {
@@ -179,6 +185,9 @@ impl AnythinhApp {
                     format!("{}.ts", std::path::Path::new(&filename).file_stem().and_then(|name| name.to_str()).unwrap_or("video"))
                 } else { filename.clone() };
                 let destination = unique_destination(&directory, &output_name).await;
+                if let Ok(mut tracked) = task_path_tracker.lock() {
+                    *tracked = Some(destination.clone());
+                }
                 let job = if is_hls {
                     download_hls(&url, destination.clone(), progress).await.map_err(|error| error.to_string())?
                 } else {
@@ -226,6 +235,30 @@ impl AnythinhApp {
         }
     }
 
+    fn cancel_download(&mut self, id: u64) {
+        if let Some(task) = self.tasks.remove(&id) { task.abort(); }
+        self.progress.remove(&id);
+        let tracked = self.active_paths.remove(&id)
+            .and_then(|path| path.lock().ok().and_then(|guard| guard.clone()));
+        let fallback = self.queue.entries.iter().find(|entry| entry.id == id).map(|entry| {
+            let duplicate = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
+            let name = if duplicate { disambiguated_name(&entry.filename, id) } else { entry.filename.clone() };
+            let output_name = if name.to_ascii_lowercase().contains(".m3u8") {
+                format!("{}.ts", std::path::Path::new(&name).file_stem().and_then(|part| part.to_str()).unwrap_or("video"))
+            } else { name };
+            self.download_dir.join(output_name)
+        });
+        let cleanup = tracked.or(fallback).map(|path| remove_partial_download(&path));
+        let removed = self.queue.remove(id).is_ok();
+        if removed {
+            self.status = match cleanup {
+                Some(Err(error)) => format!("أُلغيت المهمة، لكن تعذر حذف الملف الجزئي: {error}"),
+                _ => "أُلغيت المهمة وحُذف الملف الجزئي إن وُجد.".into(),
+            };
+            self.persist();
+        }
+    }
+
     fn collect_finished(&mut self) {
         #[cfg(target_os = "android")]
         while let Ok(uri) = self.saf_receiver.try_recv() {
@@ -247,8 +280,15 @@ impl AnythinhApp {
             }
         }
         while let Ok(finished) = self.receiver.try_recv() {
+            if !self.queue.entries.iter().any(|entry| entry.id == finished.id) {
+                self.tasks.remove(&finished.id);
+                self.progress.remove(&finished.id);
+                self.active_paths.remove(&finished.id);
+                continue;
+            }
             self.tasks.remove(&finished.id);
             self.progress.remove(&finished.id);
+            if finished.result.is_ok() { self.active_paths.remove(&finished.id); }
             match finished.result {
                 Ok(job) => {
                     let _ = self.queue.mark_completed(finished.id, job.received_bytes, job.total_bytes);
@@ -520,9 +560,10 @@ impl eframe::App for AnythinhApp {
                             });
                             match &entry.state {
                                 JobState::Downloading => {
-                                    if !entry.filename.to_ascii_lowercase().ends_with(".m3u8")
+                                    if !entry.filename.to_ascii_lowercase().contains(".m3u8")
                                         && ui.button(ar("إيقاف مؤقت")).clicked()
                                     { self.pause_download(entry.id); }
+                                    if ui.button(ar("إلغاء")).clicked() { self.cancel_download(entry.id); }
                                 }
                                 JobState::Queued | JobState::Failed => {
                                     let label = if entry.state == JobState::Failed { "إعادة المحاولة" } else { "تنزيل" };
@@ -531,8 +572,12 @@ impl eframe::App for AnythinhApp {
                                 JobState::Completed => {}
                             }
                             if entry.state != JobState::Downloading && ui.button(ar("إزالة من القائمة")).clicked() {
-                                let _ = self.queue.remove(entry.id);
-                                self.persist();
+                                if entry.state == JobState::Completed {
+                                    let _ = self.queue.remove(entry.id);
+                                    self.persist();
+                                } else {
+                                    self.cancel_download(entry.id);
+                                }
                             }
                         });
                         if entry.state == JobState::Downloading {
@@ -563,6 +608,25 @@ impl eframe::App for AnythinhApp {
             });
         });
     }
+}
+
+fn remove_partial_download(destination: &std::path::Path) -> std::io::Result<()> {
+    let mut candidates = vec![destination.to_path_buf()];
+    if destination.extension().and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ts"))
+    {
+        candidates.push(destination.with_extension("mp4"));
+    }
+    for path in candidates {
+        let mut partial_name = path.as_os_str().to_os_string();
+        partial_name.push(".part");
+        match std::fs::remove_file(PathBuf::from(partial_name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -708,6 +772,18 @@ mod tests {
         assert_eq!(localized_error("HTTP 404 Not Found"), "تعذّر العثور على الملف المطلوب على الخادم.");
         assert!(localized_error("connection timed out").contains("انتهت مهلة الاتصال"));
     }
+    #[test]
+    fn cancellation_cleanup_removes_partials_but_preserves_completed_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let final_file = directory.path().join("movie.mp4");
+        let partial_file = directory.path().join("movie.mp4.part");
+        std::fs::write(&final_file, b"complete").unwrap();
+        std::fs::write(&partial_file, b"partial").unwrap();
+        remove_partial_download(&final_file).unwrap();
+        assert!(final_file.exists());
+        assert!(!partial_file.exists());
+    }
+
     #[test]
     fn byte_sizes_are_formatted_human_readably() {
         assert_eq!(format_bytes(900), "900 B");
