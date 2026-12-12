@@ -67,6 +67,8 @@ pub struct AnythinhApp {
     extract_receiver: Receiver<Result<Vec<MediaCandidate>, String>>,
     extract_sender: Sender<Result<Vec<MediaCandidate>, String>>,
     extraction_in_progress: bool,
+    #[cfg(target_os = "android")]
+    android_app: Option<winit::platform::android::activity::AndroidApp>,
 }
 
 impl AnythinhApp {
@@ -81,9 +83,16 @@ impl AnythinhApp {
     }
 
     #[cfg(target_os = "android")]
-    fn from_android_context(cc: &eframe::CreationContext<'_>, app_data: PathBuf, downloads: PathBuf) -> Self {
+    fn from_android_context(
+        cc: &eframe::CreationContext<'_>,
+        app_data: PathBuf,
+        downloads: PathBuf,
+        android_app: winit::platform::android::activity::AndroidApp,
+    ) -> Self {
         configure_context(cc);
-        Self::with_directories(app_data, downloads)
+        let mut instance = Self::with_directories(app_data, downloads);
+        instance.android_app = Some(android_app);
+        instance
     }
 
     fn with_directories(app_data_dir: PathBuf, download_dir: PathBuf) -> Self {
@@ -97,7 +106,10 @@ impl AnythinhApp {
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
             progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
-            media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false }
+            media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
+            #[cfg(target_os = "android")]
+            android_app: None,
+        }
     }
 
     fn persist(&mut self) {
@@ -223,6 +235,19 @@ impl eframe::App for AnythinhApp {
                     });
                     ui.label(egui::RichText::new(ar("اضغط للكتابة، أو اضغط مطولًا للصق رابطًا"))
                         .small().color(egui::Color32::from_rgb(148, 163, 184)));
+                    ui.add_space(6.0);
+                    #[cfg(target_os = "android")]
+                    if ui.button(ar("لصق من الحافظة")).clicked() {
+                        match self.android_app.as_ref().map(read_android_clipboard) {
+                            Some(Ok(Some(text))) if !text.trim().is_empty() => {
+                                self.url_input = text.trim().to_owned();
+                                self.status = "تم لصق الرابط من الحافظة.".into();
+                            }
+                            Some(Ok(_)) => self.status = "الحافظة فارغة أو لا تحتوي نصًا.".into(),
+                            Some(Err(error)) => self.status = format!("تعذر قراءة الحافظة: {error}"),
+                            None => self.status = "الحافظة غير متاحة.".into(),
+                        }
+                    }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.add_sized([ui.available_width().min(180.0), 40.0],
@@ -408,15 +433,46 @@ async fn unique_destination(directory: &std::path::Path, filename: &str) -> Path
 }
 
 #[cfg(target_os = "android")]
+fn read_android_clipboard(
+    app: &winit::platform::android::activity::AndroidApp,
+) -> Result<Option<String>, String> {
+    use jni::{objects::{JObject, JString, JValue}, JavaVM};
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let global = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let activity_result = env.new_local_ref(&global);
+    // AndroidApp owns this global reference; prevent JObject from deleting it.
+    std::mem::forget(global);
+    let activity = activity_result.map_err(|e| e.to_string())?;
+    let service_name = env.new_string("clipboard").map_err(|e| e.to_string())?;
+    let service = env.call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+        &[JValue::Object(&service_name)]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let clip = env.call_method(&service, "getPrimaryClip", "()Landroid/content/ClipData;", &[])
+        .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    if clip.is_null() { return Ok(None); }
+    let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])
+        .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let text = env.call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+        &[JValue::Object(&activity)]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    if text.is_null() { return Ok(None); }
+    let string = env.call_method(&text, "toString", "()Ljava/lang/String;", &[])
+        .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let string = JString::from(string);
+    let copied: String = env.get_string(&string).map_err(|e| e.to_string())?.into();
+    Ok(Some(copied))
+}
+
+#[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
     let internal = app.internal_data_path().unwrap_or_else(std::env::temp_dir);
     let downloads = app.external_data_path().unwrap_or_else(|| internal.clone()).join("Downloads");
     let app_data = internal;
+    let clipboard_app = app.clone();
     let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
     eframe::run_native("Anythinh", options, Box::new(move |cc| {
-        Ok(Box::new(AnythinhApp::from_android_context(cc, app_data, downloads)))
+        Ok(Box::new(AnythinhApp::from_android_context(cc, app_data, downloads, clipboard_app)))
     }))
         .expect("Anythinh Android UI failed");
 }
