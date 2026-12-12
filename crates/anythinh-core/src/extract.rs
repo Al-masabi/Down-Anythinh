@@ -18,6 +18,8 @@ pub enum ExtractError {
     Request(#[from] reqwest::Error),
     #[error("Page response was not successful: {0}")]
     HttpStatus(reqwest::StatusCode),
+    #[error("Page HTML is larger than the 8 MiB safety limit")]
+    PageTooLarge,
 }
 
 fn parse_page_url(raw_url: &str) -> Result<Url, ExtractError> {
@@ -40,7 +42,23 @@ pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, Extrac
         .send().await?;
     if !response.status().is_success() { return Err(ExtractError::HttpStatus(response.status())); }
     let final_page = response.url().clone();
-    let body = response.text().await?;
+    const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
+    if response.content_length().is_some_and(|n| n > MAX_HTML_BYTES as u64) {
+        return Err(ExtractError::PageTooLarge);
+    }
+    let mut body = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > MAX_HTML_BYTES {
+            return Err(ExtractError::PageTooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&body);
+    Ok(candidates_from_html(&final_page, &body))
+}
+
+fn candidates_from_html(final_page: &Url, body: &str) -> Vec<MediaCandidate> {
     let media = Regex::new(r#"(?is)<(?:video|audio|source)\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']|<(?:meta|link)\b[^>]*(?:property|name|rel)\s*=\s*[\"'](?:og:video(?::url)?|og:audio(?::url)?|twitter:player:stream|video_src)[\"'][^>]*(?:content|href)\s*=\s*[\"']([^\"']+)[\"']|<(?:meta|link)\b[^>]*(?:content|href)\s*=\s*[\"']([^\"']+)[\"'][^>]*(?:property|name|rel)\s*=\s*[\"'](?:og:video(?::url)?|og:audio(?::url)?|twitter:player:stream|video_src)[\"']|<a\b[^>]*\bhref\s*=\s*[\"']([^\"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|aac|ogg|opus|m3u8)(?:\?[^\"']*)?)[\"']"#).expect("static media-discovery regex");
     let mut found = Vec::new();
     for captures in media.captures_iter(&body) {
@@ -56,7 +74,7 @@ pub async fn discover_media(raw_url: &str) -> Result<Vec<MediaCandidate>, Extrac
         }
         if found.len() >= 100 { break; }
     }
-    Ok(found)
+    found
 }
 
 #[cfg(test)]
@@ -66,5 +84,15 @@ mod tests {
     fn accepts_only_http_pages() {
         assert!(matches!(parse_page_url("file:///tmp/a"), Err(ExtractError::InvalidUrl)));
         assert!(parse_page_url("https://example.test/video").is_ok());
+    }
+
+    #[test]
+    fn discovers_and_deduplicates_relative_video_urls() {
+        let page = Url::parse("https://example.test/watch/1").unwrap();
+        let candidates = candidates_from_html(&page,
+            r#"<video><source src="../media/clip.mp4"></video><a href="../media/clip.mp4">download</a><meta property="og:video" content="https://cdn.example/stream.m3u8">"#);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].url, "https://example.test/media/clip.mp4");
+        assert_eq!(candidates[1].url, "https://cdn.example/stream.m3u8");
     }
 }
