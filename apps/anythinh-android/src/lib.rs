@@ -1,6 +1,6 @@
 use anythinh_core::{discover_media, discover_playlist, download_direct, download_hls, DownloadJob, DownloadQueue, JobState, MediaCandidate, TransferLimiter};
 use eframe::egui;
-use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
+use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}, time::Instant};
 
 #[cfg(target_os = "android")]
 static SAF_CALLBACK: std::sync::OnceLock<std::sync::Mutex<Option<Sender<String>>>> = std::sync::OnceLock::new();
@@ -73,6 +73,8 @@ pub struct AnythinhApp {
     receiver: Receiver<Finished>,
     sender: Sender<Finished>,
     progress: HashMap<u64, Arc<AtomicU64>>,
+    speed_samples: HashMap<u64, (u64, Instant)>,
+    speeds: HashMap<u64, u64>,
     tasks: HashMap<u64, JoinHandle<()>>,
     active_paths: HashMap<u64, Arc<std::sync::Mutex<Option<PathBuf>>>>,
     limiter: TransferLimiter,
@@ -132,7 +134,7 @@ impl AnythinhApp {
         }
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home, download_filter: DownloadFilter::All, download_query: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
-            progress: HashMap::new(), tasks: HashMap::new(), active_paths: HashMap::new(), limiter: TransferLimiter::new(max),
+            progress: HashMap::new(), speed_samples: HashMap::new(), speeds: HashMap::new(), tasks: HashMap::new(), active_paths: HashMap::new(), limiter: TransferLimiter::new(max),
             media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
             #[cfg(target_os = "android")]
             android_app: None,
@@ -159,6 +161,8 @@ impl AnythinhApp {
         if self.queue.mark_downloading(id).is_err() { return; }
         let progress = Arc::new(AtomicU64::new(entry.received_bytes));
         self.progress.insert(id, progress.clone());
+        self.speed_samples.insert(id, (entry.received_bytes, Instant::now()));
+        self.speeds.remove(&id);
         let sender = self.sender.clone();
         let limiter = self.limiter.clone();
         let directory = self.download_dir.clone();
@@ -229,6 +233,8 @@ impl AnythinhApp {
     fn pause_download(&mut self, id: u64) {
         if let Some(task) = self.tasks.remove(&id) { task.abort(); }
         self.progress.remove(&id);
+        self.speed_samples.remove(&id);
+        self.speeds.remove(&id);
         if self.queue.mark_queued(id).is_ok() {
             self.status = "أُوقف التنزيل مؤقتًا؛ يمكن استئنافه لاحقًا".into();
             self.persist();
@@ -238,6 +244,8 @@ impl AnythinhApp {
     fn cancel_download(&mut self, id: u64) {
         if let Some(task) = self.tasks.remove(&id) { task.abort(); }
         self.progress.remove(&id);
+        self.speed_samples.remove(&id);
+        self.speeds.remove(&id);
         let tracked = self.active_paths.remove(&id)
             .and_then(|path| path.lock().ok().and_then(|guard| guard.clone()));
         let fallback = self.queue.entries.iter().find(|entry| entry.id == id).map(|entry| {
@@ -283,11 +291,15 @@ impl AnythinhApp {
             if !self.queue.entries.iter().any(|entry| entry.id == finished.id) {
                 self.tasks.remove(&finished.id);
                 self.progress.remove(&finished.id);
+                self.speed_samples.remove(&finished.id);
+                self.speeds.remove(&finished.id);
                 self.active_paths.remove(&finished.id);
                 continue;
             }
             self.tasks.remove(&finished.id);
             self.progress.remove(&finished.id);
+            self.speed_samples.remove(&finished.id);
+            self.speeds.remove(&finished.id);
             if finished.result.is_ok() { self.active_paths.remove(&finished.id); }
             match finished.result {
                 Ok(job) => {
@@ -301,10 +313,22 @@ impl AnythinhApp {
             }
             self.persist();
         }
+        let now = Instant::now();
         for entry in &mut self.queue.entries {
             if entry.state == JobState::Downloading {
                 if let Some(counter) = self.progress.get(&entry.id) {
-                    entry.received_bytes = counter.load(Ordering::Relaxed);
+                    let received = counter.load(Ordering::Relaxed);
+                    entry.received_bytes = received;
+                    if let Some((sample_bytes, sampled_at)) = self.speed_samples.get(&entry.id).copied() {
+                        let elapsed = now.duration_since(sampled_at).as_secs_f64();
+                        if elapsed >= 1.0 {
+                            let speed = (received.saturating_sub(sample_bytes) as f64 / elapsed) as u64;
+                            self.speeds.insert(entry.id, speed);
+                            self.speed_samples.insert(entry.id, (received, now));
+                        }
+                    } else {
+                        self.speed_samples.insert(entry.id, (received, now));
+                    }
                 }
             }
         }
@@ -589,6 +613,15 @@ impl eframe::App for AnythinhApp {
                                     Some(total) => format!("{} / {}", format_bytes(entry.received_bytes), format_bytes(total)),
                                     None => format!("تم تنزيل {}", format_bytes(entry.received_bytes)),
                                 }));
+                            if let Some(speed) = self.speeds.get(&entry.id).copied().filter(|speed| *speed > 0) {
+                                let mut details = format!("السرعة: {}/ث", format_bytes(speed));
+                                if let Some(total) = entry.total_bytes {
+                                    let remaining = total.saturating_sub(entry.received_bytes) / speed;
+                                    details.push_str(&format!(" · المتبقي تقريبًا {}", format_duration(remaining)));
+                                }
+                                ui.label(egui::RichText::new(ar(&details)).small()
+                                    .color(egui::Color32::from_rgb(148, 163, 184)));
+                            }
                         } else if entry.state == JobState::Completed {
                             ui.label(ar(&format!("الحجم: {}", format_bytes(entry.received_bytes))));
                         }
@@ -627,6 +660,15 @@ fn remove_partial_download(destination: &std::path::Path) -> std::io::Result<()>
         }
     }
     Ok(())
+}
+
+fn format_duration(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let seconds = seconds % 60;
+    if hours > 0 { format!("{hours} س {minutes} د") }
+    else if minutes > 0 { format!("{minutes} د {seconds} ث") }
+    else { format!("{seconds} ث") }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -782,6 +824,13 @@ mod tests {
         remove_partial_download(&final_file).unwrap();
         assert!(final_file.exists());
         assert!(!partial_file.exists());
+    }
+
+    #[test]
+    fn durations_are_compact_and_readable() {
+        assert_eq!(format_duration(42), "42 ث");
+        assert_eq!(format_duration(125), "2 د 5 ث");
+        assert_eq!(format_duration(3661), "1 س 1 د");
     }
 
     #[test]
