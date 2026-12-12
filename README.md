@@ -26,7 +26,7 @@ cargo run -p anythinh-android
 cargo apk build --release -p anythinh-android --lib
 ```
 
-يوجد سير CI في `.github/workflows/rust-ci.yml` لاختبارات Rust وفحص وبناء APK على GitHub Actions عند رفع التغييرات. ملف APK الناتج يُنشر كـartifact في تشغيل Actions.
+يوجد سير CI في `.github/workflows/rust-ci.yml` لاختبارات Rust وفحص وبناء APK على GitHub Actions عند رفع التغييرات. ملف APK التجريبي الموقّع بمفتاح debug يُنشر كـartifact في تشغيل Actions؛ هذا مناسب للتثبيت والاختبار، وليس إصدار متجر. إصدار إنتاج يحتاج مفتاح توقيع خاصًا محفوظًا كسرّ في GitHub Actions، ولا ينبغي وضعه في المستودع.
 
 ## خطة التنفيذ
 
