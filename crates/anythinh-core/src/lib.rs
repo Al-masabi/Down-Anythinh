@@ -99,7 +99,7 @@ pub async fn download_direct(
     let partial = partial_path(&destination);
     let client = reqwest::Client::builder().user_agent(concat!("Anythinh/", env!("CARGO_PKG_VERSION"))).build()?;
     let existing = tokio::fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
-    let mut request = client.get(parsed);
+    let mut request = client.get(parsed.clone());
     if existing > 0 { request = request.header(reqwest::header::RANGE, format!("bytes={existing}-")); }
     let mut response = request.send().await?;
     if existing > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
