@@ -14,6 +14,16 @@ public final class AnythinhActivity extends NativeActivity {
     private static final int REQUEST_DIRECTORY = 8241;
     private native void nativeOnSafDirectorySelected(String uri, boolean permissionPersisted);
 
+    public boolean isWifiConnected() {
+        android.net.ConnectivityManager manager =
+                (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (manager == null) return false;
+        android.net.Network active = manager.getActiveNetwork();
+        if (active == null) return false;
+        android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(active);
+        return capabilities != null && capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+    }
+
     public boolean releaseDirectoryPermission(String treeUri) {
         try {
             Uri selected = Uri.parse(treeUri);

@@ -90,6 +90,8 @@ pub struct AnythinhApp {
     saf_sender: Sender<(String, bool)>,
     #[cfg(target_os = "android")]
     selected_saf_uri: Option<String>,
+    #[cfg(target_os = "android")]
+    last_wifi_check: Instant,
 }
 
 impl AnythinhApp {
@@ -144,6 +146,8 @@ impl AnythinhApp {
             saf_sender,
             #[cfg(target_os = "android")]
             selected_saf_uri,
+            #[cfg(target_os = "android")]
+            last_wifi_check: Instant::now(),
         }
     }
 
@@ -158,6 +162,15 @@ impl AnythinhApp {
             Some(entry) => entry.clone(),
             None => return,
         };
+        #[cfg(target_os = "android")]
+        if self.queue.preferences.wifi_only {
+            let connected = self.android_app.as_ref()
+                .and_then(|app| android_wifi_connected(app).ok()).unwrap_or(false);
+            if !connected {
+                self.status = "إعداد Wi-Fi فقط مفعّل؛ اتصل بشبكة Wi-Fi لاستئناف التنزيل.".into();
+                return;
+            }
+        }
         if self.queue.mark_downloading(id).is_err() { return; }
         let progress = Arc::new(AtomicU64::new(entry.received_bytes));
         self.progress.insert(id, progress.clone());
@@ -268,6 +281,21 @@ impl AnythinhApp {
     }
 
     fn collect_finished(&mut self) {
+        #[cfg(target_os = "android")]
+        if self.queue.preferences.wifi_only && self.last_wifi_check.elapsed() >= std::time::Duration::from_secs(1) {
+            self.last_wifi_check = Instant::now();
+            let connected = self.android_app.as_ref()
+                .and_then(|app| android_wifi_connected(app).ok()).unwrap_or(false);
+            if !connected {
+                let running: Vec<u64> = self.queue.entries.iter()
+                    .filter(|entry| entry.state == JobState::Downloading)
+                    .map(|entry| entry.id).collect();
+                if !running.is_empty() {
+                    for id in running { self.pause_download(id); }
+                    self.status = "انقطع اتصال Wi-Fi؛ أُوقفت التنزيلات مؤقتًا. اتصل بالشبكة ثم استأنفها من القائمة.".into();
+                }
+            }
+        }
         #[cfg(target_os = "android")]
         while let Ok((uri, permission_persisted)) = self.saf_receiver.try_recv() {
             if permission_persisted {
@@ -491,6 +519,19 @@ impl eframe::App for AnythinhApp {
                             self.persist();
                         }
                     });
+                    #[cfg(target_os = "android")]
+                    if ui.checkbox(&mut self.queue.preferences.wifi_only, ar("التنزيل عبر Wi-Fi فقط")).changed() {
+                        self.last_wifi_check = Instant::now();
+                        self.persist();
+                        self.status = if self.queue.preferences.wifi_only {
+                            "سيبدأ التنزيل أو يستمر فقط عند اتصال Wi-Fi.".into()
+                        } else {
+                            "تم إيقاف قيد Wi-Fi فقط.".into()
+                        };
+                    }
+                    #[cfg(target_os = "android")]
+                    ui.label(egui::RichText::new(ar("عند انقطاع Wi-Fi تُوقف المهام مؤقتًا؛ استأنفها بعد عودة الاتصال.")).small()
+                        .color(egui::Color32::from_rgb(148, 163, 184)));
                     ui.add_space(4.0);
                     ui.label(ar("مجلد الحفظ"));
                     #[cfg(target_os = "android")]
@@ -741,6 +782,21 @@ fn open_android_directory_picker(
     env.call_method(&activity, "openDirectoryPicker", "()V", &[])
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn android_wifi_connected(
+    app: &winit::platform::android::activity::AndroidApp,
+) -> Result<bool, String> {
+    use jni::{objects::JObject, JavaVM};
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let global = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let activity_result = env.new_local_ref(&global);
+    std::mem::forget(global);
+    let activity = activity_result.map_err(|e| e.to_string())?;
+    env.call_method(&activity, "isWifiConnected", "()Z", &[])
+        .map_err(|e| e.to_string())?.z().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]
