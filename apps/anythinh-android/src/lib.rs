@@ -66,6 +66,7 @@ pub struct AnythinhApp {
     media_candidates: Vec<MediaCandidate>,
     extract_receiver: Receiver<Result<Vec<MediaCandidate>, String>>,
     extract_sender: Sender<Result<Vec<MediaCandidate>, String>>,
+    extraction_in_progress: bool,
 }
 
 impl AnythinhApp {
@@ -96,7 +97,7 @@ impl AnythinhApp {
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
             progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
-            media_candidates: Vec::new(), extract_receiver, extract_sender }
+            media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false }
     }
 
     fn persist(&mut self) {
@@ -151,6 +152,7 @@ impl AnythinhApp {
 
     fn collect_finished(&mut self) {
         while let Ok(result) = self.extract_receiver.try_recv() {
+            self.extraction_in_progress = false;
             match result {
                 Ok(candidates) => {
                     let count = candidates.len();
@@ -231,13 +233,16 @@ impl eframe::App for AnythinhApp {
                                 }
                             }
                         }
-                        if ui.add_sized([ui.available_width().min(150.0), 40.0],
-                            egui::Button::new(ar("فحص الصفحة"))).clicked()
+                        if ui.add_enabled_ui(!self.extraction_in_progress, |ui| {
+                            ui.add_sized([ui.available_width().min(150.0), 40.0],
+                                egui::Button::new(ar(if self.extraction_in_progress { "جارٍ الفحص…" } else { "فحص الصفحة" })))
+                        }).inner.clicked()
                         {
                             let page_url = self.url_input.trim().to_owned();
                             if page_url.is_empty() { self.status = "أدخل رابط صفحة أولًا.".into(); }
                             else {
                                 self.status = "جارٍ البحث عن وسائط مباشرة في الصفحة…".into();
+                                self.extraction_in_progress = true;
                                 self.media_candidates.clear();
                                 let sender = self.extract_sender.clone();
                                 self.runtime.spawn(async move {
