@@ -162,7 +162,7 @@ impl AnythinhApp {
         #[cfg(target_os = "android")]
         let android_app = self.android_app.clone();
         #[cfg(target_os = "android")]
-        let is_hls = url.to_ascii_lowercase().ends_with(".m3u8");
+        let is_hls = url.to_ascii_lowercase().contains(".m3u8");
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
         let task = self.runtime.spawn(async move {
