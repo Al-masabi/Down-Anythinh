@@ -12,6 +12,8 @@ const MAX_PLAYLIST_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, thiserror::Error)]
 pub enum HlsError {
     #[error(transparent)] Download(#[from] DownloadError),
+    #[error("Network request failed: {0}")]
+    Request(#[from] reqwest::Error),
     #[error("Invalid HLS playlist")]
     InvalidPlaylist,
     #[error("Only completed VOD playlists are supported")]
