@@ -57,8 +57,12 @@ struct Finished { id: u64, result: Result<DownloadJob, String> }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppTab { Home, Downloads, Settings }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadFilter { All, Active, Completed, Failed }
+
 pub struct AnythinhApp {
     active_tab: AppTab,
+    download_filter: DownloadFilter,
     runtime: Runtime,
     queue: DownloadQueue,
     queue_file: PathBuf,
@@ -124,7 +128,7 @@ impl AnythinhApp {
         {
             *SAF_CALLBACK.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = Some(saf_sender.clone());
         }
-        Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home,
+        Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home, download_filter: DownloadFilter::All,
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
             progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
             media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
@@ -453,25 +457,41 @@ impl eframe::App for AnythinhApp {
                     }
                 });
                 let entries = self.queue.entries.clone();
+                let active_count = entries.iter().filter(|entry| matches!(&entry.state, JobState::Queued | JobState::Downloading)).count();
+                let completed_count = entries.iter().filter(|entry| entry.state == JobState::Completed).count();
+                let failed_count = entries.iter().filter(|entry| entry.state == JobState::Failed).count();
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.download_filter, DownloadFilter::All, ar(&format!("الكل ({})", entries.len())));
+                    ui.selectable_value(&mut self.download_filter, DownloadFilter::Active, ar(&format!("النشطة ({active_count})")));
+                    ui.selectable_value(&mut self.download_filter, DownloadFilter::Completed, ar(&format!("المكتملة ({completed_count})")));
+                    ui.selectable_value(&mut self.download_filter, DownloadFilter::Failed, ar(&format!("الفاشلة ({failed_count})")));
+                });
+                let visible: Vec<_> = entries.iter().filter(|entry| match self.download_filter {
+                    DownloadFilter::All => true,
+                    DownloadFilter::Active => matches!(&entry.state, JobState::Queued | JobState::Downloading),
+                    DownloadFilter::Completed => entry.state == JobState::Completed,
+                    DownloadFilter::Failed => entry.state == JobState::Failed,
+                }).collect();
                 ui.horizontal_wrapped(|ui| {
                     ui.heading(ar("قائمة التنزيلات"));
-                    ui.label(egui::RichText::new(ar(&format!("{} مهمة", entries.len())))
+                    ui.label(egui::RichText::new(ar(&format!("{} من {}", visible.len(), entries.len())))
                         .color(egui::Color32::from_rgb(148, 163, 184)));
                 });
-                if entries.is_empty() {
+                if visible.is_empty() {
+                    let empty_message = if entries.is_empty() { "لا توجد تنزيلات بعد" } else { "لا توجد عناصر في هذا التصنيف" };
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(width - 16.0);
                         ui.vertical_centered(|ui| {
                             ui.add_space(15.0);
                             ui.label(egui::RichText::new("↓").size(32.0)
                                 .color(egui::Color32::from_rgb(45, 212, 191)));
-                            ui.label(egui::RichText::new(ar("لا توجد تنزيلات بعد")).size(17.0).strong());
-                            ui.label(ar("أضف رابط ملف مباشرًا لتظهر مهامك هنا"));
+                            ui.label(egui::RichText::new(ar(empty_message)).size(17.0).strong());
+                            if entries.is_empty() { ui.label(ar("أضف رابطًا من قسم الرئيسية للبدء")); }
                             ui.add_space(15.0);
                         });
                     });
                 }
-                for entry in &entries {
+                for entry in visible {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(width - 16.0);
                         ui.label(egui::RichText::new(ar(&entry.filename)).strong());
@@ -492,7 +512,8 @@ impl eframe::App for AnythinhApp {
                                     { self.pause_download(entry.id); }
                                 }
                                 JobState::Queued | JobState::Failed => {
-                                    if ui.button(ar("تنزيل")).clicked() { self.start(entry.id); }
+                                    let label = if entry.state == JobState::Failed { "إعادة المحاولة" } else { "تنزيل" };
+                                    if ui.button(ar(label)).clicked() { self.start(entry.id); }
                                 }
                                 JobState::Completed => {}
                             }
@@ -505,8 +526,11 @@ impl eframe::App for AnythinhApp {
                             let fraction = entry.total_bytes.filter(|size| *size > 0)
                                 .map(|size| (entry.received_bytes as f32 / size as f32).clamp(0.0, 1.0));
                             ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                                .text(format!("{} / {} bytes", entry.received_bytes,
-                                    entry.total_bytes.map(|n| n.to_string()).unwrap_or_else(|| "?".into()))));
+                                .animate(fraction.is_none())
+                                .text(match entry.total_bytes {
+                                    Some(total) => format!("{} / {}", format_bytes(entry.received_bytes), format_bytes(total)),
+                                    None => format!("تم تنزيل {}", format_bytes(entry.received_bytes)),
+                                }));
                         }
                         if let Some(error) = &entry.error {
                             ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -524,6 +548,17 @@ impl eframe::App for AnythinhApp {
             });
         });
     }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
 
 fn disambiguated_name(filename: &str, id: u64) -> String {
@@ -658,6 +693,13 @@ mod tests {
         assert_eq!(localized_error("HTTP 404 Not Found"), "تعذّر العثور على الملف المطلوب على الخادم.");
         assert!(localized_error("connection timed out").contains("انتهت مهلة الاتصال"));
     }
+    #[test]
+    fn byte_sizes_are_formatted_human_readably() {
+        assert_eq!(format_bytes(900), "900 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(1_572_864), "1.5 MB");
+    }
+
     #[test]
     fn duplicate_names_get_stable_unique_names() {
         assert_eq!(disambiguated_name("archive.tar.gz", 42), "archive.tar (42).gz");
