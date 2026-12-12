@@ -33,7 +33,19 @@ tempfile = "3"
 [package.metadata.android]
 package = "org.anythinh.downloader"
 label = "Anythinh"
+java_sources = "src/java"
 build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+
+[[package.metadata.android.application.activity]]
+name = ".AnythinhActivity"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
+
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.lib_name"
+value = "anythinh_android"
 
 [package.metadata.android.sdk]
 min_sdk_version = 23

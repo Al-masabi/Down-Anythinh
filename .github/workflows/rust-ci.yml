@@ -84,14 +84,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
-      - name: Install cargo-apk
-        run: cargo install --git https://github.com/parasyte/cargo-apk.git --rev 282639508eeed7d73f2e1eaeea042da2716436d5 cargo-apk
+      - name: Install cargo-apk2
+        run: cargo install cargo-apk2 --version 1.6.0
       - name: Build debug-signed installable APK
         shell: bash
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
           set +e
-          cargo apk build -p anythinh-android --lib 2>&1 | tee /tmp/anythinh-apk.log
+          cargo apk2 build -p anythinh-android --lib 2>&1 | tee /tmp/anythinh-apk.log
           result=${PIPESTATUS[0]}
           if [ "$result" -ne 0 ]; then
             details=$(tail -n 25 /tmp/anythinh-apk.log | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
