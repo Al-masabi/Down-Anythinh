@@ -1,0 +1,209 @@
+use anythinh_core::{download_direct, DownloadJob, DownloadQueue, JobState, TransferLimiter};
+use eframe::egui;
+use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
+use tokio::runtime::Runtime;
+
+struct Finished { id: u64, result: Result<DownloadJob, String> }
+
+pub struct AnythinhApp {
+    runtime: Runtime,
+    queue: DownloadQueue,
+    queue_file: PathBuf,
+    download_dir: PathBuf,
+    url_input: String,
+    status: String,
+    receiver: Receiver<Finished>,
+    sender: Sender<Finished>,
+    progress: HashMap<u64, Arc<AtomicU64>>,
+    limiter: TransferLimiter,
+}
+
+impl AnythinhApp {
+    pub fn new() -> Self {
+        let runtime = Runtime::new().expect("Tokio runtime could not be initialized");
+        let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let app_dir = base.join(".anythinh");
+        let queue_file = app_dir.join("queue.json");
+        let download_dir = base.join("Downloads");
+        let queue = runtime.block_on(DownloadQueue::load(&queue_file)).unwrap_or_default();
+        let (sender, receiver) = mpsc::channel();
+        let max = queue.preferences.max_concurrent;
+        Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
+            status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
+            progress: HashMap::new(), limiter: TransferLimiter::new(max) }
+    }
+
+    fn persist(&mut self) {
+        if let Err(error) = self.runtime.block_on(self.queue.save(&self.queue_file)) {
+            self.status = format!("تعذر حفظ قائمة التنزيلات: {error}");
+        }
+    }
+
+    fn start(&mut self, id: u64) {
+        let entry = match self.queue.entries.iter().find(|entry| entry.id == id) {
+            Some(entry) => entry.clone(),
+            None => return,
+        };
+        if self.queue.mark_downloading(id).is_err() { return; }
+        let progress = Arc::new(AtomicU64::new(entry.received_bytes));
+        self.progress.insert(id, progress.clone());
+        let sender = self.sender.clone();
+        let limiter = self.limiter.clone();
+        let directory = self.download_dir.clone();
+        let url = entry.url;
+        let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
+        let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
+        self.runtime.spawn(async move {
+            let result = async {
+                let _permit = limiter.acquire().await.map_err(|error| error.to_string())?;
+                tokio::fs::create_dir_all(&directory).await.map_err(|error| error.to_string())?;
+                let destination = unique_destination(&directory, &filename).await;
+                download_direct(&url, destination, progress).await.map_err(|error| error.to_string())
+            }.await;
+            let _ = sender.send(Finished { id, result });
+        });
+        self.status = "بدأ التنزيل".into();
+        self.persist();
+    }
+
+    fn collect_finished(&mut self) {
+        while let Ok(finished) = self.receiver.try_recv() {
+            self.progress.remove(&finished.id);
+            match finished.result {
+                Ok(job) => {
+                    let _ = self.queue.mark_completed(finished.id, job.received_bytes, job.total_bytes);
+                    self.status = format!("اكتمل تنزيل {}", job.filename);
+                }
+                Err(error) => {
+                    let _ = self.queue.mark_failed(finished.id, error.clone());
+                    self.status = format!("فشل التنزيل: {error}");
+                }
+            }
+            self.persist();
+        }
+        for entry in &mut self.queue.entries {
+            if entry.state == JobState::Downloading {
+                if let Some(counter) = self.progress.get(&entry.id) {
+                    entry.received_bytes = counter.load(Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for AnythinhApp {
+    fn ui(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.collect_finished();
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+                ui.heading("Any thinh");
+                ui.label("مدير تنزيلات Rust — روابط الملفات المباشرة");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.url_input)
+                        .hint_text("https://example.com/file.mp4").desired_width(f32::INFINITY));
+                    if ui.button("إضافة وتنزيل").clicked() {
+                        let url = self.url_input.trim().to_owned();
+                        if !url.is_empty() {
+                            match self.queue.add(&url) {
+                                Ok(id) => { self.url_input.clear(); self.persist(); self.start(id); }
+                                Err(error) => self.status = format!("الرابط غير صالح: {error}"),
+                            }
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("التنزيلات المتزامنة:");
+                    let mut max = self.queue.preferences.max_concurrent;
+                    if ui.add(egui::Slider::new(&mut max, 1..=10)).changed() {
+                        self.queue.set_max_concurrent(max);
+                        self.limiter = TransferLimiter::new(max);
+                        self.persist();
+                    }
+                    if ui.button("استئناف المنتظر").clicked() {
+                        let ids: Vec<u64> = self.queue.entries.iter()
+                            .filter(|entry| entry.state == JobState::Queued || entry.state == JobState::Failed)
+                            .map(|entry| entry.id).collect();
+                        for id in ids { self.start(id); }
+                    }
+                });
+                ui.label(format!("الحفظ في: {}", self.download_dir.display()));
+                ui.label(&self.status);
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for entry in &self.queue.entries {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(&entry.filename);
+                                ui.label(match &entry.state {
+                                    JobState::Queued => "بالانتظار",
+                                    JobState::Downloading => "جارٍ التنزيل",
+                                    JobState::Completed => "مكتمل",
+                                    JobState::Failed => "فشل",
+                                });
+                            });
+                            ui.small(&entry.url);
+                            if entry.state == JobState::Downloading {
+                                let fraction = entry.total_bytes.filter(|size| *size > 0)
+                                    .map(|size| (entry.received_bytes as f32 / size as f32).clamp(0.0, 1.0));
+                                ui.add(egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                                    .text(format!("{} / {}", entry.received_bytes, entry.total_bytes.map(|n| n.to_string()).unwrap_or_else(|| "؟".into()))));
+                            }
+                            if let Some(error) = &entry.error { ui.colored_label(egui::Color32::LIGHT_RED, error); }
+                        });
+                    }
+                });
+            });
+        });
+    }
+}
+
+fn disambiguated_name(filename: &str, id: u64) -> String {
+    let path = std::path::Path::new(filename);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    match path.extension().and_then(|s| s.to_str()) {
+        Some(extension) => format!("{stem} ({id}).{extension}"),
+        None => format!("{stem} ({id})"),
+    }
+}
+
+async fn unique_destination(directory: &std::path::Path, filename: &str) -> PathBuf {
+    let requested = directory.join(filename);
+    if tokio::fs::metadata(&requested).await.is_err() { return requested; }
+    let path = std::path::Path::new(filename);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("download");
+    let extension = path.extension().and_then(|s| s.to_str());
+    for index in 1..=9999 {
+        let candidate = match extension {
+            Some(ext) => directory.join(format!("{stem} ({index}).{ext}")),
+            None => directory.join(format!("{stem} ({index})")),
+        };
+        if tokio::fs::metadata(&candidate).await.is_err() { return candidate; }
+    }
+    directory.join(format!("{filename}.{}", std::process::id()))
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
+    eframe::run_native("Anythinh", options, Box::new(|_| Ok(Box::new(AnythinhApp::new()))))
+        .expect("Anythinh Android UI failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn duplicate_names_get_stable_unique_names() {
+        assert_eq!(disambiguated_name("archive.tar.gz", 42), "archive.tar (42).gz");
+    }
+    #[tokio::test]
+    async fn avoids_overwriting_existing_download() {
+        let temp = tempfile::tempdir().unwrap();
+        tokio::fs::write(temp.path().join("file.mp4"), b"old").await.unwrap();
+        assert_eq!(unique_destination(temp.path(), "file.mp4").await.file_name().unwrap(), "file (1).mp4");
+    }
+}

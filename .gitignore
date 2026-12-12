@@ -1,0 +1,6 @@
+/target/
+*.part
+*.tmp
+.DS_Store
+.idea/
+.vscode/
