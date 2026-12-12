@@ -138,8 +138,9 @@ impl eframe::App for AnythinhApp {
                 });
                 ui.horizontal(|ui| {
                     ui.label("التنزيلات المتزامنة:");
+                    let running = self.queue.entries.iter().filter(|entry| entry.state == JobState::Downloading).count();
                     let mut max = self.queue.preferences.max_concurrent;
-                    if ui.add(egui::Slider::new(&mut max, 1..=10)).changed() {
+                    if ui.add_enabled(running == 0, egui::Slider::new(&mut max, 1..=10)).changed() {
                         self.queue.set_max_concurrent(max);
                         self.limiter = TransferLimiter::new(max);
                         self.persist();
@@ -149,6 +150,10 @@ impl eframe::App for AnythinhApp {
                             .filter(|entry| entry.state == JobState::Queued || entry.state == JobState::Failed)
                             .map(|entry| entry.id).collect();
                         for id in ids { self.start(id); }
+                    }
+                    if ui.button("مسح المكتمل").clicked() {
+                        self.queue.entries.retain(|entry| entry.state != JobState::Completed);
+                        self.persist();
                     }
                 });
                 ui.label(format!("الحفظ في: {}", self.download_dir.display()));
@@ -176,6 +181,10 @@ impl eframe::App for AnythinhApp {
                                         if ui.button("تنزيل").clicked() { self.start(entry.id); }
                                     }
                                     JobState::Completed => {}
+                                }
+                                if entry.state != JobState::Downloading && ui.button("حذف").clicked() {
+                                    let _ = self.queue.remove(entry.id);
+                                    self.persist();
                                 }
                             });
                             ui.small(&entry.url);
