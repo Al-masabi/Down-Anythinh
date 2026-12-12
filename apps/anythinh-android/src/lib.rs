@@ -153,6 +153,13 @@ impl AnythinhApp {
         let limiter = self.limiter.clone();
         let directory = self.download_dir.clone();
         let url = entry.url;
+        let output_path = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let output_path_task = output_path.clone();
+        #[cfg(target_os = "android")]
+        let saf_uri = self.selected_saf_uri.clone();
+        #[cfg(target_os = "android")]
+        let android_app = self.android_app.clone();
+        let is_hls = url.to_ascii_lowercase().ends_with(".m3u8");
         let duplicate_name = self.queue.entries.iter().filter(|item| item.filename == entry.filename).count() > 1;
         let filename = if duplicate_name { disambiguated_name(&entry.filename, id) } else { entry.filename };
         let task = self.runtime.spawn(async move {
@@ -163,12 +170,26 @@ impl AnythinhApp {
                     format!("{}.ts", std::path::Path::new(&filename).file_stem().and_then(|name| name.to_str()).unwrap_or("video"))
                 } else { filename.clone() };
                 let destination = unique_destination(&directory, &output_name).await;
+                *output_path_task.lock().unwrap() = Some(destination.clone());
                 if filename.to_ascii_lowercase().ends_with(".m3u8") {
                     download_hls(&url, destination, progress).await.map_err(|error| error.to_string())
                 } else {
                     download_direct(&url, destination, progress).await.map_err(|error| error.to_string())
                 }
             }.await;
+            #[cfg(target_os = "android")]
+            let result = if !is_hls {
+                match (result, saf_uri.as_deref(), android_app.as_ref(), output_path.lock().unwrap().clone()) {
+                    (Ok(job), Some(tree_uri), Some(app), Some(path)) => {
+                        match copy_android_file_to_tree(app, tree_uri, &path, &job.filename) {
+                            Ok(true) => { let _ = std::fs::remove_file(path); Ok(job) }
+                            Ok(false) => Err("تعذر نسخ الملف إلى المجلد المختار؛ بقيت النسخة في مجلد التطبيق.".into()),
+                            Err(error) => Err(format!("فشل حفظ النسخة في المجلد المختار: {error}")),
+                        }
+                    }
+                    (result, _, _, _) => result,
+                }
+            } else { result };
             let _ = sender.send(Finished { id, result });
         });
         self.tasks.insert(id, task);
@@ -190,7 +211,7 @@ impl AnythinhApp {
         while let Ok(uri) = self.saf_receiver.try_recv() {
             self.selected_saf_uri = Some(uri.clone());
             self.queue.preferences.default_directory = Some(uri);
-            self.status = "تم اختيار مجلد، لكن حفظ التنزيلات فيه سيُفعّل في المرحلة التالية.".into();
+            self.status = "تم اختيار المجلد؛ ستُنسخ تنزيلات HTTP المكتملة إليه. تنزيلات HLS تبقى في مجلد التطبيق حاليًا.".into();
             self.persist();
         }
         while let Ok(result) = self.extract_receiver.try_recv() {
@@ -503,6 +524,29 @@ fn open_android_directory_picker(
     env.call_method(&activity, "openDirectoryPicker", "()V", &[])
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn copy_android_file_to_tree(
+    app: &winit::platform::android::activity::AndroidApp,
+    tree_uri: &str,
+    source: &std::path::Path,
+    filename: &str,
+) -> Result<bool, String> {
+    use jni::{objects::{JObject, JValue}, JavaVM};
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let global = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let activity_result = env.new_local_ref(&global);
+    std::mem::forget(global);
+    let activity = activity_result.map_err(|e| e.to_string())?;
+    let tree = env.new_string(tree_uri).map_err(|e| e.to_string())?;
+    let path = env.new_string(source.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let name = env.new_string(filename).map_err(|e| e.to_string())?;
+    env.call_method(&activity, "copyFileToTree",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+        &[JValue::Object(&tree), JValue::Object(&path), JValue::Object(&name)])
+        .map_err(|e| e.to_string())?.z().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]

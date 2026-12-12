@@ -4,11 +4,38 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
+import java.io.FileInputStream;
+import java.io.OutputStream;
+import java.net.URLConnection;
 
 /** Thin Android bridge; download and application logic remains in Rust. */
 public final class AnythinhActivity extends NativeActivity {
     private static final int REQUEST_DIRECTORY = 8241;
     private native void nativeOnSafDirectorySelected(String uri);
+
+    public boolean copyFileToTree(String treeUri, String sourcePath, String displayName) {
+        try {
+            Uri tree = Uri.parse(treeUri);
+            String treeId = DocumentsContract.getTreeDocumentId(tree);
+            Uri root = DocumentsContract.buildDocumentUriUsingTree(tree, treeId);
+            String mime = URLConnection.guessContentTypeFromName(displayName);
+            if (mime == null) mime = "application/octet-stream";
+            Uri target = DocumentsContract.createDocument(getContentResolver(), root, mime, displayName);
+            if (target == null) return false;
+            try (FileInputStream input = new FileInputStream(sourcePath);
+                 OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+                if (output == null) return false;
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                output.flush();
+            }
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
 
     public void openDirectoryPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
