@@ -206,9 +206,9 @@ impl AnythinhApp {
                     *tracked = Some(destination.clone());
                 }
                 let job = if is_hls {
-                    download_hls(&url, destination.clone(), progress).await.map_err(|error| error.to_string())?
+                    download_hls(&url, destination.clone(), progress).await.map_err(|error| format!("{error:?}"))?
                 } else {
-                    download_direct(&url, destination.clone(), progress).await.map_err(|error| error.to_string())?
+                    download_direct(&url, destination.clone(), progress).await.map_err(|error| format!("{error:?}"))?
                 };
                 Ok((job, destination))
             }.await;
@@ -844,7 +844,7 @@ fn copy_android_file_to_tree(
 fn read_android_clipboard(
     app: &winit::platform::android::activity::AndroidApp,
 ) -> Result<Option<String>, String> {
-    use jni::{objects::{JObject, JString, JValue}, JavaVM};
+    use jni::{objects::{JObject, JString}, JavaVM};
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
     let global = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
@@ -852,20 +852,10 @@ fn read_android_clipboard(
     // AndroidApp owns this global reference; prevent JObject from deleting it.
     std::mem::forget(global);
     let activity = activity_result.map_err(|e| e.to_string())?;
-    let service_name = env.new_string("clipboard").map_err(|e| e.to_string())?;
-    let service = env.call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
-        &[JValue::Object(&service_name)]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    let clip = env.call_method(&service, "getPrimaryClip", "()Landroid/content/ClipData;", &[])
+    let value = env.call_method(&activity, "readClipboardText", "()Ljava/lang/String;", &[])
         .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    if clip.is_null() { return Ok(None); }
-    let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[JValue::Int(0)])
-        .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    let text = env.call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;",
-        &[JValue::Object(&activity)]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    if text.is_null() { return Ok(None); }
-    let string = env.call_method(&text, "toString", "()Ljava/lang/String;", &[])
-        .map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    let string = JString::from(string);
+    if value.is_null() { return Ok(None); }
+    let string = JString::from(value);
     let copied: String = env.get_string(&string).map_err(|e| e.to_string())?.into();
     Ok(Some(copied))
 }

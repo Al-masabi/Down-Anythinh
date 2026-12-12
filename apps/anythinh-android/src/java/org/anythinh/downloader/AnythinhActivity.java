@@ -14,6 +14,21 @@ public final class AnythinhActivity extends NativeActivity {
     private static final int REQUEST_DIRECTORY = 8241;
     private native void nativeOnSafDirectorySelected(String uri, boolean permissionPersisted);
 
+    /** Read plain text from the system clipboard for the native egui paste action. */
+    public String readClipboardText() {
+        try {
+            android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null || !clipboard.hasPrimaryClip()) return null;
+            android.content.ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? null : text.toString();
+        } catch (SecurityException error) {
+            return null;
+        }
+    }
+
     public boolean isWifiConnected() {
         android.net.ConnectivityManager manager =
                 (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
