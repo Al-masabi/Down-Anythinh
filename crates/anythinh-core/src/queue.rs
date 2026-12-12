@@ -90,6 +90,23 @@ impl DownloadQueue {
         self.entries.push(QueueEntry::new(id, url.to_owned(), filename));
         Ok(id)
     }
+
+    /// Add a URL unless an equivalent URL already exists in the queue. Fragments
+    /// are ignored because they are client-side identifiers, while query parameters
+    /// remain significant (for example, signed download URLs).
+    pub fn add_unique(&mut self, url: &str) -> Result<(u64, bool), QueueError> {
+        // Keep validation and filename behavior identical to `add`.
+        filename_from_url(url)?;
+        let mut candidate = url::Url::parse(url).map_err(|_| crate::DownloadError::InvalidUrl)?;
+        candidate.set_fragment(None);
+        for entry in &self.entries {
+            if let Ok(mut existing) = url::Url::parse(&entry.url) {
+                existing.set_fragment(None);
+                if existing == candidate { return Ok((entry.id, false)); }
+            }
+        }
+        self.add(url).map(|id| (id, true))
+    }
     pub fn remove(&mut self, id: u64) -> Result<QueueEntry, QueueError> {
         let i = self.entries.iter().position(|entry| entry.id == id).ok_or(QueueError::NotFound)?;
         Ok(self.entries.remove(i))
@@ -179,6 +196,19 @@ mod tests {
         queue.mark_completed(id, 20, Some(20)).unwrap();
         assert_eq!(queue.entries[0].state, JobState::Completed);
     }
+    #[test]
+    fn duplicate_urls_ignore_fragments_but_keep_query_parameters_distinct() {
+        let mut queue = DownloadQueue::default();
+        let (first, inserted) = queue.add_unique("https://example.test/file.mp4#player").unwrap();
+        assert!(inserted);
+        let (same, inserted) = queue.add_unique("https://example.test/file.mp4#other").unwrap();
+        assert_eq!(same, first);
+        assert!(!inserted);
+        let (_, inserted) = queue.add_unique("https://example.test/file.mp4?token=abc").unwrap();
+        assert!(inserted);
+        assert_eq!(queue.entries.len(), 2);
+    }
+
     #[test]
     fn concurrency_is_bounded() {
         let mut queue = DownloadQueue::default();

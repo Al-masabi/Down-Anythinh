@@ -317,8 +317,9 @@ impl eframe::App for AnythinhApp {
                         {
                             let url = self.url_input.trim().to_owned();
                             if !url.is_empty() {
-                                match self.queue.add(&url) {
-                                    Ok(id) => { self.url_input.clear(); self.persist(); self.start(id); }
+                                match self.queue.add_unique(&url) {
+                                    Ok((id, true)) => { self.url_input.clear(); self.persist(); self.start(id); }
+                                    Ok((_, false)) => self.status = "هذا الرابط موجود مسبقًا في قائمة التنزيلات.".into(),
                                     Err(error) => self.status = format!("الرابط غير صالح: {error}"),
                                 }
                             }
@@ -360,9 +361,18 @@ impl eframe::App for AnythinhApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(ar(&format!("{} عنصرًا", candidates.len())));
                             if ui.button(ar("إضافة الكل إلى التنزيلات")).clicked() {
-                                let ids: Vec<u64> = candidates.iter().filter_map(|candidate| self.queue.add(&candidate.url).ok()).collect();
+                                let mut ids = Vec::new();
+                                let mut duplicates = 0;
+                                for candidate in &candidates {
+                                    match self.queue.add_unique(&candidate.url) {
+                                        Ok((id, true)) => ids.push(id),
+                                        Ok((_, false)) => duplicates += 1,
+                                        Err(_) => {}
+                                    }
+                                }
                                 self.persist();
                                 for id in ids { self.start(id); }
+                                if duplicates > 0 { self.status = format!("تم تجاوز {duplicates} رابط مكرر موجود مسبقًا."); }
                             }
                         });
                         for candidate in candidates {
@@ -370,8 +380,9 @@ impl eframe::App for AnythinhApp {
                             ui.label(ar(&candidate.title));
                             ui.add(egui::Label::new(egui::RichText::new(&candidate.url).small()).wrap());
                             if ui.button(ar("أضف للتنزيل")).clicked() {
-                                match self.queue.add(&candidate.url) {
-                                    Ok(id) => { self.persist(); self.start(id); }
+                                match self.queue.add_unique(&candidate.url) {
+                                    Ok((id, true)) => { self.persist(); self.start(id); }
+                                    Ok((_, false)) => self.status = "هذا الرابط موجود مسبقًا في قائمة التنزيلات.".into(),
                                     Err(error) => self.status = localized_error(&error.to_string()),
                                 }
                             }
