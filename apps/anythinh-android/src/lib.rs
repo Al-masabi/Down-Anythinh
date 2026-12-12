@@ -331,7 +331,7 @@ impl eframe::App for AnythinhApp {
                         ui.set_width(width - 16.0);
                         ui.label(egui::RichText::new(ar(&entry.filename)).strong());
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(&entry.url).small().wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(&entry.url).small()).wrap());
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(match &entry.state {
