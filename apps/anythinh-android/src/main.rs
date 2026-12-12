@@ -3,7 +3,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Anythinh",
         eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(anythinh_android::AnythinhApp::new()))),
+        Box::new(|cc| Ok(Box::new(anythinh_android::AnythinhApp::from_creation_context(cc)))),
     )
 }
 
