@@ -11,8 +11,10 @@ use thiserror::Error;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt};
 use url::Url;
 
+pub mod extract;
 pub mod hls;
 pub mod queue;
+pub use extract::{discover_media, ExtractError, MediaCandidate};
 pub use hls::{download_hls, HlsError};
 pub use queue::{DownloadQueue, Preferences, QueueEntry, QueueError, TransferLimiter};
 

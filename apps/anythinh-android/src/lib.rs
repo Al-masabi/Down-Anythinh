@@ -1,4 +1,4 @@
-use anythinh_core::{download_direct, download_hls, DownloadJob, DownloadQueue, JobState, TransferLimiter};
+use anythinh_core::{discover_media, download_direct, download_hls, DownloadJob, DownloadQueue, JobState, MediaCandidate, TransferLimiter};
 use eframe::egui;
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -63,6 +63,9 @@ pub struct AnythinhApp {
     progress: HashMap<u64, Arc<AtomicU64>>,
     tasks: HashMap<u64, JoinHandle<()>>,
     limiter: TransferLimiter,
+    media_candidates: Vec<MediaCandidate>,
+    extract_receiver: Receiver<Result<Vec<MediaCandidate>, String>>,
+    extract_sender: Sender<Result<Vec<MediaCandidate>, String>>,
 }
 
 impl AnythinhApp {
@@ -88,10 +91,12 @@ impl AnythinhApp {
         let queue_file = app_dir.join("queue.json");
         let queue = runtime.block_on(DownloadQueue::load(&queue_file)).unwrap_or_default();
         let (sender, receiver) = mpsc::channel();
+        let (extract_sender, extract_receiver) = mpsc::channel();
         let max = queue.preferences.max_concurrent;
         Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
-            progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max) }
+            progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
+            media_candidates: Vec::new(), extract_receiver, extract_sender }
     }
 
     fn persist(&mut self) {
@@ -145,6 +150,17 @@ impl AnythinhApp {
     }
 
     fn collect_finished(&mut self) {
+        while let Ok(result) = self.extract_receiver.try_recv() {
+            match result {
+                Ok(candidates) => {
+                    let count = candidates.len();
+                    self.media_candidates = candidates;
+                    self.status = if count == 0 { "لم يُعثر على وسائط مباشرة في الصفحة؛ قد لا يكون الموقع مدعومًا.".into() }
+                        else { format!("عُثر على {count} مصدر وسائط مباشر") };
+                }
+                Err(error) => self.status = localized_error(&error),
+            }
+        }
         while let Ok(finished) = self.receiver.try_recv() {
             self.tasks.remove(&finished.id);
             self.progress.remove(&finished.id);
@@ -210,9 +226,42 @@ impl eframe::App for AnythinhApp {
                                 }
                             }
                         }
+                        if ui.button(ar("فحص الصفحة")).clicked() {
+                            let page_url = self.url_input.trim().to_owned();
+                            if page_url.is_empty() {
+                                self.status = "أدخل رابط صفحة أولًا.".into();
+                            } else {
+                                self.status = "جارٍ البحث عن وسائط مباشرة في الصفحة…".into();
+                                self.media_candidates.clear();
+                                let sender = self.extract_sender.clone();
+                                self.runtime.spawn(async move {
+                                    let result = discover_media(&page_url).await.map_err(|e| e.to_string());
+                                    let _ = sender.send(result);
+                                });
+                            }
+                        }
                     });
                 });
                 ui.add_space(8.0);
+                if !self.media_candidates.is_empty() {
+                    ui.label(egui::RichText::new(ar("مصادر الوسائط التي عُثر عليها")).strong());
+                    let candidates = self.media_candidates.clone();
+                    for candidate in candidates {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(ar(&candidate.title));
+                                ui.small(&candidate.url);
+                                if ui.button(ar("أضف للتنزيل")).clicked() {
+                                    match self.queue.add(&candidate.url) {
+                                        Ok(id) => { self.persist(); self.start(id); }
+                                        Err(error) => self.status = localized_error(&error.to_string()),
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    ui.add_space(8.0);
+                }
 
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
