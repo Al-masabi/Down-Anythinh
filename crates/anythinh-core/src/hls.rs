@@ -135,8 +135,8 @@ pub async fn download_hls(
     let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&partial).await?;
     let mut written = 0_u64;
     let mut resources = Vec::with_capacity(playlist.segments.len() + usize::from(playlist.map.is_some()));
-    if let Some(map) = playlist.map { resources.push(media_url.join(map).map_err(|_| HlsError::InvalidPlaylist)?); }
-    for segment in playlist.segments { resources.push(media_url.join(segment).map_err(|_| HlsError::InvalidPlaylist)?); }
+    if let Some(map) = playlist.map { resources.push(media_url.join(&map).map_err(|_| HlsError::InvalidPlaylist)?); }
+    for segment in playlist.segments { resources.push(media_url.join(&segment).map_err(|_| HlsError::InvalidPlaylist)?); }
 
     for resource in resources {
         let response = client.get(resource).send().await?.error_for_status()?;
