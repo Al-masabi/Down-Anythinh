@@ -174,7 +174,9 @@ impl AnythinhApp {
                 } else { filename.clone() };
                 let destination = unique_destination(&directory, &output_name).await;
                 #[cfg(target_os = "android")]
-                *output_path_task.lock().unwrap() = Some(destination.clone());
+                {
+                    *output_path_task.lock().unwrap() = Some(destination.clone());
+                }
                 if filename.to_ascii_lowercase().ends_with(".m3u8") {
                     download_hls(&url, destination, progress).await.map_err(|error| error.to_string())
                 } else {
