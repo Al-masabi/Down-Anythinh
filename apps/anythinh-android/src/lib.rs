@@ -54,7 +54,11 @@ fn configure_context(cc: &eframe::CreationContext<'_>) {
 
 struct Finished { id: u64, result: Result<DownloadJob, String> }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppTab { Home, Downloads, Settings }
+
 pub struct AnythinhApp {
+    active_tab: AppTab,
     runtime: Runtime,
     queue: DownloadQueue,
     queue_file: PathBuf,
@@ -120,7 +124,7 @@ impl AnythinhApp {
         {
             *SAF_CALLBACK.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap() = Some(saf_sender.clone());
         }
-        Self { runtime, queue, queue_file, download_dir, url_input: String::new(),
+        Self { runtime, queue, queue_file, download_dir, url_input: String::new(), active_tab: AppTab::Home,
             status: "ألصق رابط ملف مباشرًا للبدء".into(), receiver, sender,
             progress: HashMap::new(), tasks: HashMap::new(), limiter: TransferLimiter::new(max),
             media_candidates: Vec::new(), extract_receiver, extract_sender, extraction_in_progress: false,
@@ -272,19 +276,25 @@ impl eframe::App for AnythinhApp {
         root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         egui::CentralPanel::default().show(root_ui, |ui| {
             let width = ui.available_width().max(160.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(width - 16.0);
+                ui.label(egui::RichText::new("ANYTHINH")
+                    .size(11.0).strong().color(egui::Color32::from_rgb(45, 212, 191)));
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new(ar("مدير التنزيلات"))
+                    .size(24.0).strong().color(egui::Color32::from_rgb(241, 245, 249)));
+                ui.label(egui::RichText::new(ar("تنزيلاتك، مرتبة وبسيطة"))
+                    .color(egui::Color32::from_rgb(166, 180, 199)));
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.active_tab, AppTab::Home, ar("الرئيسية"));
+                ui.selectable_value(&mut self.active_tab, AppTab::Downloads, ar(&format!("التنزيلات ({})", self.queue.entries.len())));
+                ui.selectable_value(&mut self.active_tab, AppTab::Settings, ar("الإعدادات"));
+            });
+            ui.add_space(8.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(width - 16.0);
-                    ui.label(egui::RichText::new("ANYTHINH")
-                        .size(11.0).strong().color(egui::Color32::from_rgb(45, 212, 191)));
-                    ui.add_space(3.0);
-                    ui.label(egui::RichText::new(ar("مدير التنزيلات"))
-                        .size(24.0).strong().color(egui::Color32::from_rgb(241, 245, 249)));
-                    ui.label(egui::RichText::new(ar("تنزيلاتك، مرتبة وبسيطة"))
-                        .color(egui::Color32::from_rgb(166, 180, 199)));
-                });
-                ui.add_space(10.0);
-
+                if self.active_tab == AppTab::Home {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(width - 16.0);
                     ui.label(egui::RichText::new(ar("أضف رابطًا مباشرًا")).size(17.0).strong());
@@ -390,7 +400,9 @@ impl eframe::App for AnythinhApp {
                     });
                     ui.add_space(8.0);
                 }
+                }
 
+                if self.active_tab == AppTab::Settings {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(width - 16.0);
                     ui.label(egui::RichText::new(ar("إعدادات التنزيل")).strong());
@@ -403,18 +415,6 @@ impl eframe::App for AnythinhApp {
                         if ui.add_enabled(running == 0, egui::Slider::new(&mut max, 1..=10)).changed() {
                             self.queue.set_max_concurrent(max);
                             self.limiter = TransferLimiter::new(max);
-                            self.persist();
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(ar("استئناف المنتظر")).clicked() {
-                            let ids: Vec<u64> = self.queue.entries.iter()
-                                .filter(|entry| entry.state == JobState::Queued || entry.state == JobState::Failed)
-                                .map(|entry| entry.id).collect();
-                            for id in ids { self.start(id); }
-                        }
-                        if ui.button(ar("مسح المكتمل")).clicked() {
-                            self.queue.entries.retain(|entry| entry.state != JobState::Completed);
                             self.persist();
                         }
                     });
@@ -436,10 +436,22 @@ impl eframe::App for AnythinhApp {
                         ui.add(egui::Label::new(egui::RichText::new(self.download_dir.display().to_string())
                             .small().color(egui::Color32::from_rgb(148, 163, 184))).wrap());
                     });
-                    ui.label(ar(&self.status));
                 });
+                }
+                if self.active_tab == AppTab::Downloads {
                 ui.add_space(10.0);
-
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(ar("استئناف المنتظر")).clicked() {
+                        let ids: Vec<u64> = self.queue.entries.iter()
+                            .filter(|entry| entry.state == JobState::Queued || entry.state == JobState::Failed)
+                            .map(|entry| entry.id).collect();
+                        for id in ids { self.start(id); }
+                    }
+                    if ui.button(ar("مسح المكتمل")).clicked() {
+                        self.queue.entries.retain(|entry| entry.state != JobState::Completed);
+                        self.persist();
+                    }
+                });
                 let entries = self.queue.entries.clone();
                 ui.horizontal_wrapped(|ui| {
                     ui.heading(ar("قائمة التنزيلات"));
@@ -501,6 +513,13 @@ impl eframe::App for AnythinhApp {
                         }
                     });
                     ui.add_space(5.0);
+                }
+                }
+                if !self.status.is_empty() {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(width - 16.0);
+                        ui.label(ar(&self.status));
+                    });
                 }
             });
         });
