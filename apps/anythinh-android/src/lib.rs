@@ -1,4 +1,4 @@
-use anythinh_core::{download_direct, DownloadJob, DownloadQueue, JobState, TransferLimiter};
+use anythinh_core::{download_direct, download_hls, DownloadJob, DownloadQueue, JobState, TransferLimiter};
 use eframe::egui;
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc::{self, Receiver, Sender}}};
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -58,8 +58,15 @@ impl AnythinhApp {
             let result = async {
                 let _permit = limiter.acquire().await.map_err(|error| error.to_string())?;
                 tokio::fs::create_dir_all(&directory).await.map_err(|error| error.to_string())?;
-                let destination = unique_destination(&directory, &filename).await;
-                download_direct(&url, destination, progress).await.map_err(|error| error.to_string())
+                let output_name = if filename.to_ascii_lowercase().ends_with(".m3u8") {
+                    format!("{}.ts", std::path::Path::new(&filename).file_stem().and_then(|name| name.to_str()).unwrap_or("video"))
+                } else { filename.clone() };
+                let destination = unique_destination(&directory, &output_name).await;
+                if filename.to_ascii_lowercase().ends_with(".m3u8") {
+                    download_hls(&url, destination, progress).await.map_err(|error| error.to_string())
+                } else {
+                    download_direct(&url, destination, progress).await.map_err(|error| error.to_string())
+                }
             }.await;
             let _ = sender.send(Finished { id, result });
         });
@@ -161,7 +168,9 @@ impl eframe::App for AnythinhApp {
                                 });
                                 match &entry.state {
                                     JobState::Downloading => {
-                                        if ui.button("إيقاف مؤقت").clicked() { self.pause_download(entry.id); }
+                                        if !entry.filename.to_ascii_lowercase().ends_with(".m3u8")
+                                            && ui.button("إيقاف مؤقت").clicked()
+                                        { self.pause_download(entry.id); }
                                     }
                                     JobState::Queued | JobState::Failed => {
                                         if ui.button("تنزيل").clicked() { self.start(entry.id); }

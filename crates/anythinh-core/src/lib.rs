@@ -11,7 +11,9 @@ use thiserror::Error;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt};
 use url::Url;
 
+pub mod hls;
 pub mod queue;
+pub use hls::{download_hls, HlsError};
 pub use queue::{DownloadQueue, Preferences, QueueEntry, QueueError, TransferLimiter};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
