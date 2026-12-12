@@ -7,6 +7,25 @@ mod arabic;
 
 fn ar(text: &str) -> String { arabic::shape_arabic(text) }
 
+fn localized_error(error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("invalid url") || lower.contains("valid http") {
+        "الرابط غير صالح؛ استخدم رابط HTTP أو HTTPS مباشرًا.".into()
+    } else if lower.contains("404") || lower.contains("not found") {
+        "تعذّر العثور على الملف المطلوب على الخادم.".into()
+    } else if lower.contains("401") || lower.contains("403") || lower.contains("forbidden") {
+        "رفض الخادم الوصول إلى هذا الملف؛ قد يتطلب تسجيل دخول.".into()
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        "انتهت مهلة الاتصال. تحقق من الإنترنت ثم أعد المحاولة.".into()
+    } else if lower.contains("encrypted hls") {
+        "قائمة HLS المشفّرة غير مدعومة حاليًا.".into()
+    } else if lower.contains("live playlist") {
+        "البث الحي غير مدعوم؛ جرّب قائمة فيديو مكتملة.".into()
+    } else {
+        format!("تعذّر إكمال العملية. التفاصيل التقنية: {error}")
+    }
+}
+
 fn configure_context(cc: &eframe::CreationContext<'_>) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -77,7 +96,7 @@ impl AnythinhApp {
 
     fn persist(&mut self) {
         if let Err(error) = self.runtime.block_on(self.queue.save(&self.queue_file)) {
-            self.status = format!("تعذر حفظ قائمة التنزيلات: {error}");
+            self.status = localized_error(&format!("تعذر حفظ قائمة التنزيلات: {error}"));
         }
     }
 
@@ -136,7 +155,7 @@ impl AnythinhApp {
                 }
                 Err(error) => {
                     let _ = self.queue.mark_failed(finished.id, error.clone());
-                    self.status = format!("فشل التنزيل: {error}");
+                    self.status = localized_error(&error);
                 }
             }
             self.persist();
@@ -333,6 +352,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn errors_are_presented_in_arabic_when_recognized() {
+        assert_eq!(localized_error("HTTP 404 Not Found"), "تعذّر العثور على الملف المطلوب على الخادم.");
+        assert!(localized_error("connection timed out").contains("انتهت مهلة الاتصال"));
+    }
     #[test]
     fn duplicate_names_get_stable_unique_names() {
         assert_eq!(disambiguated_name("archive.tar.gz", 42), "archive.tar (42).gz");
