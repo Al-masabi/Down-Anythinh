@@ -91,6 +91,10 @@ impl AnythinhApp {
     }
 }
 
+impl Default for AnythinhApp {
+    fn default() -> Self { Self::new() }
+}
+
 impl eframe::App for AnythinhApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.collect_finished();
